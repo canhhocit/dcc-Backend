@@ -1,0 +1,9 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:./target/test-data/dcc-test.db
+  flyway:
+    enabled: true
+
+dcc:
+  metrics:
+    enabled: false
