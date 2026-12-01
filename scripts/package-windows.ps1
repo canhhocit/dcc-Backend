@@ -15,7 +15,8 @@
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$BuildAppImage
+    [switch]$BuildAppImage,
+    [switch]$BundleFrontend
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,9 +24,32 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $ProjectRoot
 
+$StaticDir = Join-Path $ProjectRoot "src\main\resources\static"
+$BundledStatic = $false
+
 try {
     if (-not (Get-Command mvn -ErrorAction SilentlyContinue)) {
         throw "Maven (mvn) was not found on PATH. Install Maven 3.9+ and try again."
+    }
+
+    if ($BundleFrontend) {
+        $FrontendDir = Join-Path (Split-Path -Parent $ProjectRoot) "dcc-frontend"
+        $FrontendDist = Join-Path $FrontendDir "dist"
+        if (-not (Test-Path $FrontendDist)) {
+            Write-Host "[DCC] Building frontend bundle in $FrontendDir..." -ForegroundColor Cyan
+            Push-Location $FrontendDir
+            try {
+                & npm.cmd run build
+                if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+            } finally {
+                Pop-Location
+            }
+        }
+        if (Test-Path $StaticDir) { Remove-Item -Recurse -Force $StaticDir }
+        New-Item -ItemType Directory -Path $StaticDir | Out-Null
+        Copy-Item -Path (Join-Path $FrontendDist "*") -Destination $StaticDir -Recurse -Force
+        $BundledStatic = $true
+        Write-Host "[DCC] Bundled frontend dist into static resources for 1-click JAR." -ForegroundColor Cyan
     }
 
     $MvnArgs = @("-B", "clean", "package")
@@ -95,5 +119,8 @@ java -jar "%~dp0$JarName" %*
     }
 }
 finally {
+    if ($BundledStatic -and (Test-Path $StaticDir)) {
+        Remove-Item -Recurse -Force $StaticDir
+    }
     Pop-Location
 }

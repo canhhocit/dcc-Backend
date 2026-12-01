@@ -21,8 +21,9 @@ src/main/java/com/dcc/
 ├── docker/                      # DockerProvider -> LocalDockerCliProvider, strict command allow-list & input validation
 ├── logs/                        # ContainerLogService, snapshot & live SSE log streaming
 ├── environment/                 # Remote SSH Linux/Ubuntu environments, SSH Jump Host tunneling, AES-256-GCM secrets, remote metrics & Docker routing
-├── vm/                          # Read-only systemd service inspection & live journalctl SSE streaming over SSH
+├── vm/                          # Systemd service inspection/restart, journalctl & custom log file SSE streaming over SSH
 ├── cicd/                        # Jenkins REST client, live build console, and combined Deploy + VM Service + HTTP Health monitors
+├── argocd/                      # ArgoCD REST client (Phase 5 GitOps), application listing & sync with encrypted tokens
 ├── settings/                    # AppSettingsEntity (SQLite), SettingsService, SettingsUpdatedEvent
 ├── audit/                       # AuditLogEntity (SQLite), AuditService, paginated query API
 └── integration/                 # IntegrationProvider SPI, LocalSystemIntegrationProvider, IntegrationRegistryService

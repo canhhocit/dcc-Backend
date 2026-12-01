@@ -1,5 +1,6 @@
 package com.dcc.vm.service;
 
+import com.dcc.audit.service.AuditService;
 import com.dcc.common.exception.ValidationException;
 import com.dcc.docker.validation.DockerInputValidator;
 import com.dcc.environment.service.EnvironmentService;
@@ -31,12 +32,15 @@ class VmServiceManagerTest {
     @Mock
     private SettingsService settingsService;
 
+    @Mock
+    private AuditService auditService;
+
     private VmServiceManager manager;
 
     @BeforeEach
     void setUp() {
         manager = new VmServiceManager(
-                environmentService, sshClientService, new DockerInputValidator(), settingsService, 15
+                environmentService, sshClientService, new DockerInputValidator(), settingsService, auditService, 15
         );
     }
 
@@ -47,6 +51,9 @@ class VmServiceManagerTest {
         assertThrows(ValidationException.class, () -> manager.validateUnitName("nginx;rm -rf /"));
         assertThrows(ValidationException.class, () -> manager.validateUnitName("-rf"));
         assertThrows(ValidationException.class, () -> manager.validateUnitName("../etc/passwd"));
+        assertEquals("/var/log/nginx/error.log", manager.validateLogFilePath("/var/log/nginx/error.log"));
+        assertThrows(ValidationException.class, () -> manager.validateLogFilePath("relative/path.log"));
+        assertThrows(ValidationException.class, () -> manager.validateLogFilePath("/var/log/../etc/passwd"));
     }
 
     @Test
