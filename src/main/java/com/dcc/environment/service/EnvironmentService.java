@@ -4,11 +4,13 @@ import com.dcc.audit.service.AuditService;
 import com.dcc.common.exception.ResourceNotFoundException;
 import com.dcc.common.exception.SshOperationException;
 import com.dcc.common.exception.ValidationException;
+import com.dcc.environment.dto.DiscoveredVmDto;
 import com.dcc.environment.dto.EnvironmentDeleteResultDto;
 import com.dcc.environment.dto.EnvironmentDto;
 import com.dcc.environment.dto.EnvironmentTestRequest;
 import com.dcc.environment.dto.EnvironmentTestResultDto;
 import com.dcc.environment.dto.EnvironmentUpsertRequest;
+import com.dcc.environment.dto.ImportDiscoveredVmRequest;
 import com.dcc.environment.entity.RemoteEnvironmentEntity;
 import com.dcc.environment.event.EnvironmentChangedEvent;
 import com.dcc.environment.repository.RemoteEnvironmentRepository;
@@ -251,6 +253,8 @@ public class EnvironmentService {
         entity.setHostFingerprint(blankToNull(request.hostFingerprint()));
         entity.setDockerEnabled(request.dockerEnabled() == null || request.dockerEnabled());
         entity.setJumpEnvId(jumpEnvId);
+        entity.setPinnedServices(serializePinnedServices(request.pinnedServices()));
+        entity.setHealthCheckUrl(validateOptionalHttpUrl(request.healthCheckUrl()));
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
 
@@ -340,6 +344,12 @@ public class EnvironmentService {
         if (request.jumpEnvId() != null) {
             entity.setJumpEnvId(validateJumpEnvId(request.jumpEnvId(), trimmedId));
         }
+        if (request.pinnedServices() != null) {
+            entity.setPinnedServices(serializePinnedServices(request.pinnedServices()));
+        }
+        if (request.healthCheckUrl() != null) {
+            entity.setHealthCheckUrl(validateOptionalHttpUrl(request.healthCheckUrl()));
+        }
         entity.setUpdatedAt(Instant.now().toString());
 
         RemoteEnvironmentEntity saved = repository.save(entity);
@@ -379,6 +389,164 @@ public class EnvironmentService {
         );
     }
 
+    @Transactional
+    public EnvironmentDto updatePinnedServices(String id, List<String> pinnedServices) {
+        if (isLocal(id)) {
+            throw new ValidationException("Pinned services customization applies to remote SSH servers");
+        }
+        RemoteEnvironmentEntity entity = repository.findById(id.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + id));
+        entity.setPinnedServices(serializePinnedServices(pinnedServices));
+        entity.setUpdatedAt(Instant.now().toString());
+        RemoteEnvironmentEntity saved = repository.save(entity);
+        return toDto(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DiscoveredVmDto> discoverVms(String hostEnvId) {
+        ResolvedRemoteEnvironment hostEnv = resolveRemoteEnvironment(hostEnvId);
+        String probeCmd =
+                "if command -v virsh >/dev/null 2>&1; then " +
+                "  echo '===PROVIDER===KVM/libvirt'; " +
+                "  virsh list --all --name 2>/dev/null | while IFS= read -r vm; do " +
+                "    [ -z \"$vm\" ] && continue; " +
+                "    st=$(virsh domstate \"$vm\" 2>/dev/null | tr '\\n' ' ' | xargs); " +
+                "    ip=$(virsh domifaddr \"$vm\" 2>/dev/null | awk '/ipv4/{print $4}' | cut -d/ -f1 | head -n1); " +
+                "    [ -z \"$ip\" ] && ip=$(virsh domifaddr \"$vm\" --source arp 2>/dev/null | awk '/ipv4/{print $4}' | cut -d/ -f1 | head -n1); " +
+                "    [ -z \"$ip\" ] && ip=$(getent hosts \"$vm\" 2>/dev/null | awk '{print $1}' | head -n1); " +
+                "    printf '%s|%s|%s\\n' \"$vm\" \"$st\" \"$ip\"; " +
+                "  done; " +
+                "elif command -v lxc >/dev/null 2>&1; then " +
+                "  echo '===PROVIDER===LXC'; " +
+                "  lxc list --format csv -c ns4 2>/dev/null | sed 's/,/|/g'; " +
+                "elif command -v qm >/dev/null 2>&1; then " +
+                "  echo '===PROVIDER===Proxmox'; " +
+                "  qm list 2>/dev/null | tail -n +2 | awk '{print $2 \"|\" $3 \"|\"}'; " +
+                "else " +
+                "  echo '===PROVIDER===NONE'; " +
+                "fi";
+
+        SshCommandResult res = sshClientService.exec(hostEnv.connectionSpec(), probeCmd, commandTimeout);
+        if (res.timedOut()) {
+            throw new SshOperationException("SSH_TIMEOUT", "Timed out discovering VMs on " + hostEnv.name());
+        }
+
+        List<RemoteEnvironmentEntity> existingAll = repository.findAllByOrderByNameAsc();
+        return parseDiscoveredVms(res.stdout(), hostEnv.id(), existingAll);
+    }
+
+    @Transactional
+    public EnvironmentDto importDiscoveredVm(String hostEnvId, ImportDiscoveredVmRequest request) {
+        if (request == null) {
+            throw new ValidationException("Import VM request body is required");
+        }
+        ResolvedRemoteEnvironment jumpEnv = resolveRemoteEnvironment(hostEnvId);
+        RemoteEnvironmentEntity jumpEntity = jumpEnv.entity();
+
+        String name = validateName(request.name());
+        if (LOCAL_ENV_ID.equalsIgnoreCase(name)) {
+            throw new ValidationException("Environment name 'local' is reserved");
+        }
+        if (repository.existsByNameIgnoreCase(name)) {
+            throw new ValidationException("An environment with name '" + name + "' already exists");
+        }
+        String host = requireNonBlank(request.host(), "VM IP or hostname is required");
+        int port = request.port() != null ? request.port() : 22;
+
+        boolean inherit = request.inheritCredentials() == null || request.inheritCredentials();
+        String username;
+        SshAuthType authType;
+        String keyPath;
+        String encryptedSecret;
+        String encryptedPassphrase;
+
+        if (inherit) {
+            username = jumpEntity.getUsername();
+            authType = SshAuthType.parseRemoteAuthType(jumpEntity.getAuthType());
+            keyPath = jumpEntity.getKeyPath();
+            encryptedSecret = jumpEntity.getEncryptedSecret();
+            encryptedPassphrase = jumpEntity.getEncryptedPassphrase();
+        } else {
+            username = requireNonBlank(request.username(), "Username is required");
+            authType = SshAuthType.parseRemoteAuthType(request.authType());
+            keyPath = blankToNull(request.keyPath());
+            String secret = notEmpty(request.secret()) ? request.secret() : null;
+            String passphrase = notEmpty(request.passphrase()) ? request.passphrase() : null;
+            validateAuthInputs(authType, keyPath, secret);
+            encryptedSecret = authType == SshAuthType.KEY_PATH ? null : cryptoService.encrypt(secret);
+            encryptedPassphrase = passphrase != null ? cryptoService.encrypt(passphrase) : null;
+        }
+        validateHostPortUser(host, port, username);
+
+        String now = Instant.now().toString();
+        RemoteEnvironmentEntity entity = new RemoteEnvironmentEntity();
+        entity.setId(UUID.randomUUID().toString());
+        entity.setName(name);
+        entity.setType(REMOTE_TYPE_SSH_LINUX);
+        entity.setHost(host.trim());
+        entity.setPort(port);
+        entity.setUsername(username);
+        entity.setAuthType(authType.name());
+        entity.setKeyPath(authType == SshAuthType.KEY_PATH ? keyPath : null);
+        entity.setEncryptedSecret(encryptedSecret);
+        entity.setEncryptedPassphrase(encryptedPassphrase);
+        entity.setHostFingerprint(null);
+        entity.setDockerEnabled(request.dockerEnabled() != null && request.dockerEnabled());
+        entity.setJumpEnvId(jumpEntity.getId());
+        entity.setPinnedServices(serializePinnedServices(request.pinnedServices()));
+        entity.setCreatedAt(now);
+        entity.setUpdatedAt(now);
+
+        RemoteEnvironmentEntity saved = repository.save(entity);
+        auditService.record(
+                "ENVIRONMENT_CREATE",
+                "ENVIRONMENT",
+                saved.getId(),
+                "SUCCESS",
+                "Imported VM '" + saved.getName() + "' (" + saved.getHost() + ") via jump host '" + jumpEntity.getName() + "'"
+        );
+        return toDto(saved);
+    }
+
+    static List<DiscoveredVmDto> parseDiscoveredVms(String stdout, String jumpEnvId, List<RemoteEnvironmentEntity> existing) {
+        List<DiscoveredVmDto> list = new ArrayList<>();
+        if (stdout == null || stdout.isBlank()) {
+            return list;
+        }
+        String provider = "KVM/libvirt";
+        for (String raw : stdout.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("===PROVIDER===")) {
+                provider = line.substring("===PROVIDER===".length()).trim();
+                if ("NONE".equals(provider)) {
+                    return List.of();
+                }
+                continue;
+            }
+            String[] parts = line.split("\\|", -1);
+            String vmName = parts[0].trim();
+            if (vmName.isEmpty()) continue;
+            String state = parts.length > 1 ? parts[1].trim() : "unknown";
+            String ip = parts.length > 2 ? parts[2].trim() : "";
+            if (ip.contains(" ")) {
+                ip = ip.split("\\s+")[0];
+            }
+            String finalIp = ip.isEmpty() ? null : ip;
+
+            String existingId = null;
+            for (RemoteEnvironmentEntity e : existing) {
+                boolean sameJump = jumpEnvId.equals(e.getJumpEnvId());
+                if (sameJump && (vmName.equalsIgnoreCase(e.getName()) || (finalIp != null && finalIp.equals(e.getHost())))) {
+                    existingId = e.getId();
+                    break;
+                }
+            }
+            list.add(new DiscoveredVmDto(vmName, provider, state, finalIp, existingId != null, existingId));
+        }
+        return list;
+    }
+
     private EnvironmentDto toDto(RemoteEnvironmentEntity entity) {
         return new EnvironmentDto(
                 entity.getId(),
@@ -392,12 +560,60 @@ public class EnvironmentService {
                 entity.getHostFingerprint(),
                 entity.isDockerEnabled(),
                 entity.getJumpEnvId(),
+                deserializePinnedServices(entity.getPinnedServices()),
+                entity.getHealthCheckUrl(),
                 entity.getEncryptedSecret() != null && !entity.getEncryptedSecret().isBlank(),
                 entity.getEncryptedPassphrase() != null && !entity.getEncryptedPassphrase().isBlank(),
                 false,
                 entity.getCreatedAt(),
                 entity.getUpdatedAt()
         );
+    }
+
+    private static String serializePinnedServices(List<String> services) {
+        if (services == null || services.isEmpty()) {
+            return null;
+        }
+        List<String> cleaned = new ArrayList<>();
+        for (String s : services) {
+            if (s != null && !s.isBlank()) {
+                String t = s.trim();
+                if (t.matches("^[a-zA-Z0-9_.@-]{1,128}$") && !cleaned.contains(t)) {
+                    cleaned.add(t);
+                }
+            }
+        }
+        return cleaned.isEmpty() ? null : String.join(",", cleaned);
+    }
+
+    private static List<String> deserializePinnedServices(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> list = new ArrayList<>();
+        for (String part : raw.split(",")) {
+            if (!part.isBlank()) {
+                list.add(part.trim());
+            }
+        }
+        return list;
+    }
+
+    private static String validateOptionalHttpUrl(String raw) {
+        String val = blankToNull(raw);
+        if (val == null) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(val);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) || uri.getHost() == null) {
+                throw new ValidationException("Health check URL must be a valid http:// or https:// URL");
+            }
+            return val;
+        } catch (IllegalArgumentException ex) {
+            throw new ValidationException("Health check URL must be a valid http:// or https:// URL");
+        }
     }
 
     private String validateJumpEnvId(String rawJumpEnvId, String selfId) {

@@ -48,6 +48,12 @@ public class RemoteEnvironmentEntity {
     @Column(name = "jump_env_id")
     private String jumpEnvId;
 
+    @Column(name = "pinned_services")
+    private String pinnedServices;
+
+    @Column(name = "health_check_url")
+    private String healthCheckUrl;
+
     @Column(name = "created_at", nullable = false)
     private String createdAt;
 
@@ -159,6 +165,22 @@ public class RemoteEnvironmentEntity {
 
     public void setJumpEnvId(String jumpEnvId) {
         this.jumpEnvId = jumpEnvId;
+    }
+
+    public String getPinnedServices() {
+        return pinnedServices;
+    }
+
+    public void setPinnedServices(String pinnedServices) {
+        this.pinnedServices = pinnedServices;
+    }
+
+    public String getHealthCheckUrl() {
+        return healthCheckUrl;
+    }
+
+    public void setHealthCheckUrl(String healthCheckUrl) {
+        this.healthCheckUrl = healthCheckUrl;
     }
 
     public String getCreatedAt() {

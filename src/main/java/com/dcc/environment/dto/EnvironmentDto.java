@@ -1,5 +1,7 @@
 package com.dcc.environment.dto;
 
+import java.util.List;
+
 public record EnvironmentDto(
         String id,
         String name,
@@ -12,6 +14,8 @@ public record EnvironmentDto(
         String hostFingerprint,
         boolean dockerEnabled,
         String jumpEnvId,
+        List<String> pinnedServices,
+        String healthCheckUrl,
         boolean hasSecret,
         boolean hasPassphrase,
         boolean isDefault,
@@ -19,6 +23,28 @@ public record EnvironmentDto(
         String updatedAt
 ) {
     public static final String LOCAL_ID = "local";
+
+    public EnvironmentDto(
+            String id,
+            String name,
+            String type,
+            String host,
+            Integer port,
+            String username,
+            String authType,
+            String keyPath,
+            String hostFingerprint,
+            boolean dockerEnabled,
+            String jumpEnvId,
+            boolean hasSecret,
+            boolean hasPassphrase,
+            boolean isDefault,
+            String createdAt,
+            String updatedAt
+    ) {
+        this(id, name, type, host, port, username, authType, keyPath, hostFingerprint,
+                dockerEnabled, jumpEnvId, List.of(), null, hasSecret, hasPassphrase, isDefault, createdAt, updatedAt);
+    }
 
     public static EnvironmentDto local() {
         return new EnvironmentDto(
@@ -32,6 +58,8 @@ public record EnvironmentDto(
                 null,
                 null,
                 true,
+                null,
+                List.of(),
                 null,
                 false,
                 false,
