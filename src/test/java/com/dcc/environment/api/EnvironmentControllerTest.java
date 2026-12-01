@@ -67,7 +67,7 @@ class EnvironmentControllerTest {
 
         EnvironmentDto created = new EnvironmentDto(
                 "env-1", "Ubuntu VPS", "SSH_LINUX", "203.0.113.10", 22, "ubuntu",
-                "PASSWORD", null, "SHA256:fp", true, true, false, false, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+                "PASSWORD", null, "SHA256:fp", true, null, true, false, false, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
         );
         when(environmentService.createEnvironment(any(EnvironmentUpsertRequest.class))).thenReturn(created);
         when(environmentService.updateEnvironment(eq("env-1"), any(EnvironmentUpsertRequest.class))).thenReturn(created);

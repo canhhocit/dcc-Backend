@@ -45,6 +45,9 @@ public class RemoteEnvironmentEntity {
     @Column(name = "docker_enabled", nullable = false)
     private boolean dockerEnabled;
 
+    @Column(name = "jump_env_id")
+    private String jumpEnvId;
+
     @Column(name = "created_at", nullable = false)
     private String createdAt;
 
@@ -148,6 +151,14 @@ public class RemoteEnvironmentEntity {
 
     public void setDockerEnabled(boolean dockerEnabled) {
         this.dockerEnabled = dockerEnabled;
+    }
+
+    public String getJumpEnvId() {
+        return jumpEnvId;
+    }
+
+    public void setJumpEnvId(String jumpEnvId) {
+        this.jumpEnvId = jumpEnvId;
     }
 
     public String getCreatedAt() {

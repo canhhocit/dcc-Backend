@@ -20,7 +20,9 @@ src/main/java/com/dcc/
 ├── system/                      # SystemMetricsProvider -> OshiSystemMetricsProvider, MetricsRingBuffer, SSE broadcaster
 ├── docker/                      # DockerProvider -> LocalDockerCliProvider, strict command allow-list & input validation
 ├── logs/                        # ContainerLogService, snapshot & live SSE log streaming
-├── environment/                 # Remote SSH Linux/Ubuntu environments, AES-256-GCM secret storage, SSHJ client, remote metrics & Docker routing
+├── environment/                 # Remote SSH Linux/Ubuntu environments, SSH Jump Host tunneling, AES-256-GCM secrets, remote metrics & Docker routing
+├── vm/                          # Read-only systemd service inspection & live journalctl SSE streaming over SSH
+├── cicd/                        # Jenkins REST client, live build console, and combined Deploy + VM Service + HTTP Health monitors
 ├── settings/                    # AppSettingsEntity (SQLite), SettingsService, SettingsUpdatedEvent
 ├── audit/                       # AuditLogEntity (SQLite), AuditService, paginated query API
 └── integration/                 # IntegrationProvider SPI, LocalSystemIntegrationProvider, IntegrationRegistryService

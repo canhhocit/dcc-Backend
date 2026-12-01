@@ -97,6 +97,7 @@ public class EnvironmentService {
         SshAuthType authType = SshAuthType.parseRemoteAuthType(entity.getAuthType());
         String decryptedSecret = cryptoService.decrypt(entity.getEncryptedSecret());
         String decryptedPassphrase = cryptoService.decrypt(entity.getEncryptedPassphrase());
+        SshConnectionSpec jumpSpec = resolveJumpHostSpec(entity.getJumpEnvId(), entity.getId());
 
         SshConnectionSpec spec = new SshConnectionSpec(
                 entity.getHost(),
@@ -106,7 +107,8 @@ public class EnvironmentService {
                 entity.getKeyPath(),
                 decryptedSecret,
                 decryptedPassphrase,
-                entity.getHostFingerprint()
+                entity.getHostFingerprint(),
+                jumpSpec
         );
         return new ResolvedRemoteEnvironment(entity, spec);
     }
@@ -133,6 +135,9 @@ public class EnvironmentService {
         String rawAuthType = firstNonBlank(request.authType(), existing != null ? existing.getAuthType() : null);
         String keyPath = firstNonBlank(request.keyPath(), existing != null ? existing.getKeyPath() : null);
         String hostFingerprint = firstNonBlank(request.hostFingerprint(), existing != null ? existing.getHostFingerprint() : null);
+        String jumpEnvId = request.jumpEnvId() != null
+                ? blankToNull(request.jumpEnvId())
+                : (existing != null ? existing.getJumpEnvId() : null);
 
         validateHostPortUser(host, port, username);
         SshAuthType authType = SshAuthType.parseRemoteAuthType(rawAuthType);
@@ -145,6 +150,7 @@ public class EnvironmentService {
                 : (existing != null ? cryptoService.decrypt(existing.getEncryptedPassphrase()) : null);
 
         validateAuthInputs(authType, keyPath, secret);
+        SshConnectionSpec jumpSpec = resolveJumpHostSpec(jumpEnvId, existing != null ? existing.getId() : null);
 
         SshConnectionSpec spec = new SshConnectionSpec(
                 host.trim(),
@@ -154,7 +160,8 @@ public class EnvironmentService {
                 keyPath != null ? keyPath.trim() : null,
                 secret,
                 passphrase,
-                hostFingerprint != null ? hostFingerprint.trim() : null
+                hostFingerprint != null ? hostFingerprint.trim() : null,
+                jumpSpec
         );
 
         long startNanos = System.nanoTime();
@@ -227,6 +234,8 @@ public class EnvironmentService {
         String passphrase = notEmpty(request.passphrase()) ? request.passphrase() : null;
         validateAuthInputs(authType, keyPath, secret);
 
+        String jumpEnvId = validateJumpEnvId(request.jumpEnvId(), null);
+
         String now = Instant.now().toString();
         RemoteEnvironmentEntity entity = new RemoteEnvironmentEntity();
         entity.setId(UUID.randomUUID().toString());
@@ -241,6 +250,7 @@ public class EnvironmentService {
         entity.setEncryptedPassphrase(passphrase != null ? cryptoService.encrypt(passphrase) : null);
         entity.setHostFingerprint(blankToNull(request.hostFingerprint()));
         entity.setDockerEnabled(request.dockerEnabled() == null || request.dockerEnabled());
+        entity.setJumpEnvId(jumpEnvId);
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
 
@@ -327,6 +337,9 @@ public class EnvironmentService {
         if (request.dockerEnabled() != null) {
             entity.setDockerEnabled(request.dockerEnabled());
         }
+        if (request.jumpEnvId() != null) {
+            entity.setJumpEnvId(validateJumpEnvId(request.jumpEnvId(), trimmedId));
+        }
         entity.setUpdatedAt(Instant.now().toString());
 
         RemoteEnvironmentEntity saved = repository.save(entity);
@@ -378,11 +391,52 @@ public class EnvironmentService {
                 entity.getKeyPath(),
                 entity.getHostFingerprint(),
                 entity.isDockerEnabled(),
+                entity.getJumpEnvId(),
                 entity.getEncryptedSecret() != null && !entity.getEncryptedSecret().isBlank(),
                 entity.getEncryptedPassphrase() != null && !entity.getEncryptedPassphrase().isBlank(),
                 false,
                 entity.getCreatedAt(),
                 entity.getUpdatedAt()
+        );
+    }
+
+    private String validateJumpEnvId(String rawJumpEnvId, String selfId) {
+        String jumpId = blankToNull(rawJumpEnvId);
+        if (jumpId == null) {
+            return null;
+        }
+        if (LOCAL_ENV_ID.equalsIgnoreCase(jumpId)) {
+            throw new ValidationException("Local machine cannot be used as an SSH jump host");
+        }
+        if (selfId != null && selfId.equals(jumpId)) {
+            throw new ValidationException("A server cannot reference itself as its own SSH jump host");
+        }
+        RemoteEnvironmentEntity jumpEntity = repository.findById(jumpId)
+                .orElseThrow(() -> new ValidationException("SSH jump host not found: " + jumpId));
+        if (jumpEntity.getJumpEnvId() != null && !jumpEntity.getJumpEnvId().isBlank()) {
+            throw new ValidationException("Multi-hop SSH jump chains are not supported; pick a direct SSH server as jump host");
+        }
+        return jumpEntity.getId();
+    }
+
+    private SshConnectionSpec resolveJumpHostSpec(String jumpEnvId, String selfId) {
+        String validatedJumpId = validateJumpEnvId(jumpEnvId, selfId);
+        if (validatedJumpId == null) {
+            return null;
+        }
+        RemoteEnvironmentEntity jumpEntity = repository.findById(validatedJumpId)
+                .orElseThrow(() -> new ResourceNotFoundException("SSH jump host not found: " + validatedJumpId));
+        SshAuthType authType = SshAuthType.parseRemoteAuthType(jumpEntity.getAuthType());
+        return new SshConnectionSpec(
+                jumpEntity.getHost(),
+                jumpEntity.getPort(),
+                jumpEntity.getUsername(),
+                authType,
+                jumpEntity.getKeyPath(),
+                cryptoService.decrypt(jumpEntity.getEncryptedSecret()),
+                cryptoService.decrypt(jumpEntity.getEncryptedPassphrase()),
+                jumpEntity.getHostFingerprint(),
+                null
         );
     }
 

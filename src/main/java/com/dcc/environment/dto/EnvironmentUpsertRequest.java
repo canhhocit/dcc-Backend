@@ -10,6 +10,21 @@ public record EnvironmentUpsertRequest(
         String secret,
         String passphrase,
         String hostFingerprint,
-        Boolean dockerEnabled
+        Boolean dockerEnabled,
+        String jumpEnvId
 ) {
+    public EnvironmentUpsertRequest(
+            String name,
+            String host,
+            Integer port,
+            String username,
+            String authType,
+            String keyPath,
+            String secret,
+            String passphrase,
+            String hostFingerprint,
+            Boolean dockerEnabled
+    ) {
+        this(name, host, port, username, authType, keyPath, secret, passphrase, hostFingerprint, dockerEnabled, null);
+    }
 }

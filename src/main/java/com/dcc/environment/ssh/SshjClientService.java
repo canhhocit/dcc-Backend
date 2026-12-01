@@ -6,6 +6,8 @@ import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
 import net.schmizz.sshj.common.Buffer;
 import net.schmizz.sshj.connection.ConnectionException;
+import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder;
+import net.schmizz.sshj.connection.channel.direct.Parameters;
 import net.schmizz.sshj.connection.channel.direct.Session;
 import net.schmizz.sshj.transport.TransportException;
 import net.schmizz.sshj.transport.verification.HostKeyVerifier;
@@ -22,6 +24,8 @@ import org.springframework.stereotype.Component;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,9 +71,9 @@ public class SshjClientService implements SshClientService {
         AtomicReference<String> capturedFingerprint = new AtomicReference<>();
         AtomicReference<String> mismatchedFingerprint = new AtomicReference<>();
 
-        try (SSHClient ssh = createAndAuthenticateClient(spec, (int) Math.min(timeoutMs + 5000L, Integer.MAX_VALUE),
+        try (ManagedSshConnection conn = openConnection(spec, (int) Math.min(timeoutMs + 5000L, Integer.MAX_VALUE),
                 capturedFingerprint, mismatchedFingerprint)) {
-            try (Session session = ssh.startSession();
+            try (Session session = conn.targetClient.startSession();
                  Session.Command cmd = session.exec(command)) {
 
                 AtomicBoolean truncated = new AtomicBoolean(false);
@@ -129,29 +133,29 @@ public class SshjClientService implements SshClientService {
         AtomicReference<String> capturedFingerprint = new AtomicReference<>();
         AtomicReference<String> mismatchedFingerprint = new AtomicReference<>();
 
-        SSHClient ssh = null;
+        ManagedSshConnection conn = null;
         Session session = null;
         Session.Command cmd = null;
         try {
             // 0 socket timeout for long-lived streaming sessions
-            ssh = createAndAuthenticateClient(spec, 0, capturedFingerprint, mismatchedFingerprint);
-            session = ssh.startSession();
+            conn = openConnection(spec, 0, capturedFingerprint, mismatchedFingerprint);
+            session = conn.targetClient.startSession();
             cmd = session.exec(command);
-            return new SshjStreamHandle(ssh, session, cmd);
+            return new SshjStreamHandle(conn, session, cmd);
         } catch (ValidationException ex) {
             closeQuietly(cmd);
             closeQuietly(session);
-            closeQuietly(ssh);
+            closeQuietly(conn);
             throw ex;
         } catch (UserAuthException ex) {
             closeQuietly(cmd);
             closeQuietly(session);
-            closeQuietly(ssh);
+            closeQuietly(conn);
             throw new SshOperationException("SSH_AUTH_FAILED", "SSH authentication failed: " + safeMessage(ex));
         } catch (IOException ex) {
             closeQuietly(cmd);
             closeQuietly(session);
-            closeQuietly(ssh);
+            closeQuietly(conn);
             if (mismatchedFingerprint.get() != null) {
                 throw hostKeyMismatchException(spec.expectedHostFingerprint(), mismatchedFingerprint.get());
             }
@@ -159,8 +163,62 @@ public class SshjClientService implements SshClientService {
         }
     }
 
+    private ManagedSshConnection openConnection(
+            SshConnectionSpec spec,
+            int socketTimeoutMillis,
+            AtomicReference<String> capturedFingerprint,
+            AtomicReference<String> mismatchedFingerprint
+    ) throws IOException {
+        if (spec.jumpHost() == null) {
+            SSHClient direct = createAndAuthenticateClient(
+                    spec, spec.host(), spec.port(), socketTimeoutMillis, capturedFingerprint, mismatchedFingerprint);
+            return new ManagedSshConnection(direct, null, null);
+        }
+
+        AtomicReference<String> jumpCaptured = new AtomicReference<>();
+        AtomicReference<String> jumpMismatched = new AtomicReference<>();
+        SSHClient jumpClient = null;
+        ServerSocket tunnelSocket = null;
+        try {
+            jumpClient = createAndAuthenticateClient(
+                    spec.jumpHost(), spec.jumpHost().host(), spec.jumpHost().port(),
+                    socketTimeoutMillis, jumpCaptured, jumpMismatched);
+
+            tunnelSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            int localPort = tunnelSocket.getLocalPort();
+            Parameters params = new Parameters("127.0.0.1", localPort, spec.host(), spec.port());
+            LocalPortForwarder forwarder = jumpClient.newLocalPortForwarder(params, tunnelSocket);
+            Thread forwarderThread = new Thread(() -> {
+                try {
+                    forwarder.listen();
+                } catch (IOException ignored) {
+                    // Closed on tunnelSocket.close()
+                }
+            }, "ssh-jump-forwarder");
+            forwarderThread.setDaemon(true);
+            forwarderThread.start();
+
+            SSHClient targetClient = createAndAuthenticateClient(
+                    spec, "127.0.0.1", localPort, socketTimeoutMillis, capturedFingerprint, mismatchedFingerprint);
+            return new ManagedSshConnection(targetClient, tunnelSocket, jumpClient);
+        } catch (ValidationException ex) {
+            closeQuietly(tunnelSocket);
+            closeQuietly(jumpClient);
+            throw ex;
+        } catch (IOException | RuntimeException ex) {
+            closeQuietly(tunnelSocket);
+            closeQuietly(jumpClient);
+            if (jumpMismatched.get() != null) {
+                throw hostKeyMismatchException(spec.jumpHost().expectedHostFingerprint(), jumpMismatched.get());
+            }
+            throw ex;
+        }
+    }
+
     private SSHClient createAndAuthenticateClient(
             SshConnectionSpec spec,
+            String connectHost,
+            int connectPort,
             int socketTimeoutMillis,
             AtomicReference<String> capturedFingerprint,
             AtomicReference<String> mismatchedFingerprint
@@ -193,7 +251,7 @@ public class SshjClientService implements SshClientService {
         });
 
         try {
-            ssh.connect(spec.host(), spec.port());
+            ssh.connect(connectHost, connectPort);
         } catch (TransportException ex) {
             closeQuietly(ssh);
             if (mismatchedFingerprint.get() != null) {
@@ -359,15 +417,34 @@ public class SshjClientService implements SshClientService {
         }
     }
 
+    private static final class ManagedSshConnection implements AutoCloseable {
+        final SSHClient targetClient;
+        final ServerSocket tunnelSocket;
+        final SSHClient jumpClient;
+
+        ManagedSshConnection(SSHClient targetClient, ServerSocket tunnelSocket, SSHClient jumpClient) {
+            this.targetClient = targetClient;
+            this.tunnelSocket = tunnelSocket;
+            this.jumpClient = jumpClient;
+        }
+
+        @Override
+        public void close() {
+            closeQuietly(targetClient);
+            closeQuietly(tunnelSocket);
+            closeQuietly(jumpClient);
+        }
+    }
+
     private static final class SshjStreamHandle implements SshStreamHandle {
 
-        private final SSHClient ssh;
+        private final ManagedSshConnection connection;
         private final Session session;
         private final Session.Command command;
         private final AtomicBoolean closed = new AtomicBoolean(false);
 
-        private SshjStreamHandle(SSHClient ssh, Session session, Session.Command command) {
-            this.ssh = ssh;
+        private SshjStreamHandle(ManagedSshConnection connection, Session session, Session.Command command) {
+            this.connection = connection;
             this.session = session;
             this.command = command;
         }
@@ -397,7 +474,7 @@ public class SshjClientService implements SshClientService {
             if (closed.compareAndSet(false, true)) {
                 closeQuietly(command);
                 closeQuietly(session);
-                closeQuietly(ssh);
+                closeQuietly(connection);
                 log.debug("Closed SSH stream handle");
             }
         }
