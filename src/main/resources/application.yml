@@ -36,6 +36,12 @@ dcc:
     default-history-size: 60
     max-history-size: 300
     sse-timeout-millis: 0
+  security:
+    master-key: ${DCC_SECURITY_MASTER_KEY:}
+    master-key-file: ${DCC_SECURITY_MASTER_KEY_FILE:./data/.dcc-master.key}
+  ssh:
+    connect-timeout-seconds: 10
+    command-timeout-seconds: 15
 
 logging:
   level:

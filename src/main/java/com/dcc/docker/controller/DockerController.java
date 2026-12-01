@@ -33,62 +33,64 @@ public class DockerController {
     }
 
     @GetMapping("/status")
-    public ApiResponse<DockerStatusDto> getStatus() {
-        return ApiResponse.ok(dockerService.getStatus());
+    public ApiResponse<DockerStatusDto> getStatus(@RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.getStatus(envId));
     }
 
     @GetMapping("/containers")
     public ApiResponse<List<ContainerSummaryDto>> listContainers(
-            @RequestParam(name = "all", defaultValue = "true") boolean all
+            @RequestParam(name = "all", defaultValue = "true") boolean all,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
-        return ApiResponse.ok(dockerService.listContainers(all));
+        return ApiResponse.ok(dockerService.listContainers(envId, all));
     }
 
     @GetMapping("/containers/stats")
-    public ApiResponse<List<ContainerStatsDto>> getAllContainerStats() {
-        return ApiResponse.ok(dockerService.getAllContainerStats());
+    public ApiResponse<List<ContainerStatsDto>> getAllContainerStats(@RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.getAllContainerStats(envId));
     }
 
     @GetMapping("/containers/{id}")
-    public ApiResponse<ContainerDetailDto> getContainerDetail(@PathVariable("id") String id) {
-        return ApiResponse.ok(dockerService.getContainerDetail(id));
+    public ApiResponse<ContainerDetailDto> getContainerDetail(@PathVariable("id") String id, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.getContainerDetail(envId, id));
     }
 
     @PostMapping("/containers/{id}/start")
-    public ApiResponse<ContainerActionResultDto> startContainer(@PathVariable("id") String id) {
-        return ApiResponse.ok(dockerService.startContainer(id));
+    public ApiResponse<ContainerActionResultDto> startContainer(@PathVariable("id") String id, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.startContainer(envId, id));
     }
 
     @PostMapping("/containers/{id}/stop")
-    public ApiResponse<ContainerActionResultDto> stopContainer(@PathVariable("id") String id) {
-        return ApiResponse.ok(dockerService.stopContainer(id));
+    public ApiResponse<ContainerActionResultDto> stopContainer(@PathVariable("id") String id, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.stopContainer(envId, id));
     }
 
     @PostMapping("/containers/{id}/restart")
-    public ApiResponse<ContainerActionResultDto> restartContainer(@PathVariable("id") String id) {
-        return ApiResponse.ok(dockerService.restartContainer(id));
+    public ApiResponse<ContainerActionResultDto> restartContainer(@PathVariable("id") String id, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.restartContainer(envId, id));
     }
 
     @GetMapping("/containers/{id}/stats")
-    public ApiResponse<ContainerStatsDto> getContainerStats(@PathVariable("id") String id) {
-        return ApiResponse.ok(dockerService.getContainerStats(id));
+    public ApiResponse<ContainerStatsDto> getContainerStats(@PathVariable("id") String id, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.getContainerStats(envId, id));
     }
 
     @GetMapping("/images")
-    public ApiResponse<List<DockerImageDto>> listImages() {
-        return ApiResponse.ok(dockerService.listImages());
+    public ApiResponse<List<DockerImageDto>> listImages(@RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.listImages(envId));
     }
 
     @PostMapping("/images/pull")
-    public ApiResponse<ImagePullResultDto> pullImage(@RequestBody ImagePullRequest request) {
-        return ApiResponse.ok(dockerService.pullImage(request));
+    public ApiResponse<ImagePullResultDto> pullImage(@RequestBody ImagePullRequest request, @RequestParam(name = "envId", defaultValue = "local") String envId) {
+        return ApiResponse.ok(dockerService.pullImage(envId, request));
     }
 
     @DeleteMapping("/images/{id}")
     public ApiResponse<ImageRemoveResultDto> removeImage(
             @PathVariable("id") String id,
-            @RequestParam(name = "force", defaultValue = "false") boolean force
+            @RequestParam(name = "force", defaultValue = "false") boolean force,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
-        return ApiResponse.ok(dockerService.removeImage(id, force));
+        return ApiResponse.ok(dockerService.removeImage(envId, id, force));
     }
 }

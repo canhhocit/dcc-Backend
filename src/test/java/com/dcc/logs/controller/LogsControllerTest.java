@@ -34,7 +34,7 @@ class LogsControllerTest {
 
     @Test
     void getContainerLogsReturnsParsedLines() throws Exception {
-        when(containerLogService.getLogs("web-1", 50, true)).thenReturn(new ContainerLogsDto(
+        when(containerLogService.getLogs("local", "web-1", 50, true)).thenReturn(new ContainerLogsDto(
                 "web-1",
                 50,
                 false,
@@ -62,7 +62,7 @@ class LogsControllerTest {
     void streamContainerLogsStartsAsyncSse() throws Exception {
         SseEmitter emitter = new SseEmitter(5000L);
         emitter.complete();
-        when(containerLogService.streamLogs("web-1", 100, true)).thenReturn(emitter);
+        when(containerLogService.streamLogs("local", "web-1", 100, true)).thenReturn(emitter);
 
         mockMvc.perform(get("/api/v1/logs/containers/web-1/stream")
                         .param("tail", "100")

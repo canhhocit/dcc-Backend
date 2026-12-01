@@ -5,6 +5,8 @@ import com.dcc.common.exception.DockerUnavailableException;
 import com.dcc.docker.cli.ProcessBuilderDockerCommandExecutor;
 import com.dcc.docker.parser.DockerOutputParser;
 import com.dcc.docker.provider.DockerProvider;
+import com.dcc.docker.provider.DockerProviderResolver;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.dcc.docker.validation.DockerInputValidator;
 import com.dcc.logs.dto.ContainerLogsDto;
 import com.dcc.logs.dto.LogLineDto;
@@ -42,6 +44,7 @@ public class ContainerLogService {
     private static final int MAX_LINE_LENGTH = 65_536;
 
     private final DockerProvider dockerProvider;
+    private final DockerProviderResolver providerResolver;
     private final DockerOutputParser outputParser;
     private final DockerInputValidator validator;
     private final SettingsService settingsService;
@@ -54,7 +57,19 @@ public class ContainerLogService {
             DockerInputValidator validator,
             SettingsService settingsService
     ) {
+        this(dockerProvider, null, outputParser, validator, settingsService);
+    }
+
+    @Autowired
+    public ContainerLogService(
+            DockerProvider dockerProvider,
+            DockerProviderResolver providerResolver,
+            DockerOutputParser outputParser,
+            DockerInputValidator validator,
+            SettingsService settingsService
+    ) {
         this.dockerProvider = dockerProvider;
+        this.providerResolver = providerResolver;
         this.outputParser = outputParser;
         this.validator = validator;
         this.settingsService = settingsService;
@@ -75,13 +90,17 @@ public class ContainerLogService {
     }
 
     public ContainerLogsDto getLogs(String containerId, Integer tail, boolean timestamps) {
+        return getLogs(DockerProviderResolver.LOCAL_ENV_ID, containerId, tail, timestamps);
+    }
+
+    public ContainerLogsDto getLogs(String envId, String containerId, Integer tail, boolean timestamps) {
         String validId = validator.validateContainerId(containerId);
         int defaultTail = settingsService.getSettings() != null
                 ? settingsService.getSettings().defaultLogTail()
                 : 200;
         int effectiveTail = validator.resolveLogTail(tail, defaultTail);
 
-        ContainerLogsDto result = dockerProvider.getContainerLogs(validId, effectiveTail, timestamps);
+        ContainerLogsDto result = provider(envId).getContainerLogs(validId, effectiveTail, timestamps);
         boolean cappedByRequest = tail != null && tail > DockerInputValidator.MAX_LOG_TAIL
                 && result.lines().size() >= effectiveTail;
         if (cappedByRequest && !result.truncated()) {
@@ -91,6 +110,10 @@ public class ContainerLogService {
     }
 
     public SseEmitter streamLogs(String containerId, Integer tail, boolean timestamps) {
+        return streamLogs(DockerProviderResolver.LOCAL_ENV_ID, containerId, tail, timestamps);
+    }
+
+    public SseEmitter streamLogs(String envId, String containerId, Integer tail, boolean timestamps) {
         String validId = validator.validateContainerId(containerId);
         int effectiveTail = validator.resolveLogTail(tail, DEFAULT_STREAM_TAIL);
 
@@ -100,7 +123,7 @@ public class ContainerLogService {
 
         Process process;
         try {
-            process = dockerProvider.startContainerLogStream(validId, effectiveTail, timestamps);
+            process = provider(envId).startContainerLogStream(validId, effectiveTail, timestamps);
         } catch (IOException ex) {
             throw new DockerUnavailableException(
                     "Unable to start Docker log stream for container '" + validId + "': " + ex.getMessage()
@@ -178,6 +201,13 @@ public class ContainerLogService {
         }
 
         return emitter;
+    }
+
+    private DockerProvider provider(String envId) {
+        if (DockerProviderResolver.isLocal(envId) || providerResolver == null) {
+            return dockerProvider;
+        }
+        return providerResolver.resolve(envId);
     }
 
     public int getActiveStreamCount() {

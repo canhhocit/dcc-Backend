@@ -1,6 +1,8 @@
 package com.dcc.system.controller;
 
 import com.dcc.common.api.ApiResponse;
+import com.dcc.environment.metrics.SshLinuxSystemMetricsProvider;
+import com.dcc.environment.service.EnvironmentService;
 import com.dcc.system.dto.SystemHealthDto;
 import com.dcc.system.dto.SystemMetricsSnapshot;
 import com.dcc.system.dto.SystemOverviewDto;
@@ -19,9 +21,17 @@ import java.util.List;
 public class SystemController {
 
     private final SystemMonitoringService systemMonitoringService;
+    private final SshLinuxSystemMetricsProvider remoteMetricsProvider;
+    private final EnvironmentService environmentService;
 
-    public SystemController(SystemMonitoringService systemMonitoringService) {
+    public SystemController(
+            SystemMonitoringService systemMonitoringService,
+            SshLinuxSystemMetricsProvider remoteMetricsProvider,
+            EnvironmentService environmentService
+    ) {
         this.systemMonitoringService = systemMonitoringService;
+        this.remoteMetricsProvider = remoteMetricsProvider;
+        this.environmentService = environmentService;
     }
 
     @GetMapping("/health")
@@ -30,19 +40,33 @@ public class SystemController {
     }
 
     @GetMapping("/overview")
-    public ApiResponse<SystemOverviewDto> overview() {
-        return ApiResponse.ok(systemMonitoringService.getOverview());
+    public ApiResponse<SystemOverviewDto> overview(
+            @RequestParam(name = "envId", defaultValue = "local") String envId
+    ) {
+        if (environmentService.isLocal(envId)) {
+            return ApiResponse.ok(systemMonitoringService.getOverview());
+        }
+        return ApiResponse.ok(remoteMetricsProvider.getOverview(envId.trim()));
     }
 
     @GetMapping("/history")
     public ApiResponse<List<SystemMetricsSnapshot>> history(
-            @RequestParam(defaultValue = "60") int limit
+            @RequestParam(defaultValue = "60") int limit,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
-        return ApiResponse.ok(systemMonitoringService.getHistory(limit));
+        if (environmentService.isLocal(envId)) {
+            return ApiResponse.ok(systemMonitoringService.getHistory(limit));
+        }
+        return ApiResponse.ok(remoteMetricsProvider.getHistory(envId.trim(), limit));
     }
 
     @GetMapping(value = "/metrics/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter streamMetrics() {
-        return systemMonitoringService.subscribeMetrics();
+    public SseEmitter streamMetrics(
+            @RequestParam(name = "envId", defaultValue = "local") String envId
+    ) {
+        if (environmentService.isLocal(envId)) {
+            return systemMonitoringService.subscribeMetrics();
+        }
+        return remoteMetricsProvider.subscribeMetrics(envId.trim());
     }
 }

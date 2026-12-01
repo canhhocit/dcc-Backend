@@ -21,6 +21,9 @@
         <java.version>17</java.version>
         <sqlite-jdbc.version>3.47.2.0</sqlite-jdbc.version>
         <oshi.version>6.6.5</oshi.version>
+        <sshj.version>0.39.0</sshj.version>
+        <bouncycastle.version>1.78.1</bouncycastle.version>
+        <eddsa.version>0.3.0</eddsa.version>
     </properties>
 
     <dependencies>
@@ -60,6 +63,28 @@
             <groupId>com.github.oshi</groupId>
             <artifactId>oshi-core</artifactId>
             <version>${oshi.version}</version>
+        </dependency>
+
+        <!-- Remote SSH (SSHJ + BouncyCastle + EdDSA) -->
+        <dependency>
+            <groupId>com.hierynomus</groupId>
+            <artifactId>sshj</artifactId>
+            <version>${sshj.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>net.i2p.crypto</groupId>
+            <artifactId>eddsa</artifactId>
+            <version>${eddsa.version}</version>
         </dependency>
 
         <!-- Testing -->

@@ -20,6 +20,7 @@ src/main/java/com/dcc/
 ├── system/                      # SystemMetricsProvider -> OshiSystemMetricsProvider, MetricsRingBuffer, SSE broadcaster
 ├── docker/                      # DockerProvider -> LocalDockerCliProvider, strict command allow-list & input validation
 ├── logs/                        # ContainerLogService, snapshot & live SSE log streaming
+├── environment/                 # Remote SSH Linux/Ubuntu environments, AES-256-GCM secret storage, SSHJ client, remote metrics & Docker routing
 ├── settings/                    # AppSettingsEntity (SQLite), SettingsService, SettingsUpdatedEvent
 ├── audit/                       # AuditLogEntity (SQLite), AuditService, paginated query API
 └── integration/                 # IntegrationProvider SPI, LocalSystemIntegrationProvider, IntegrationRegistryService
@@ -118,6 +119,20 @@ All REST endpoints return a standard `ApiResponse<T>` envelope:
 | --- | --- | --- |
 | `GET` | `/api/v1/settings` | Read persisted application settings |
 | `PUT` | `/api/v1/settings` | Validate, persist settings, update sampler interval/buffer, and record `SETTINGS_UPDATE` audit |
+| `GET` | `/api/v1/audit` | Paginated, filterable audit log history |
+| `GET` | `/api/v1/integrations` | Integration provider statuses and roadmap |
+
+### Remote SSH Environments (Multi-Environment)
+
+All `/api/v1/system/*`, `/api/v1/docker/*`, and `/api/v1/logs/*` endpoints accept `?envId=local|<server-id>` (default `local`).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/environments` | List built-in `local` environment and saved remote SSH servers (secrets are never returned) |
+| `POST` | `/api/v1/environments/test` | Test SSH connectivity (`PASSWORD`, `KEY_PATH`, or `PRIVATE_KEY`), probe OS/Docker, and return SHA-256 host fingerprint |
+| `POST` | `/api/v1/environments` | Create and encrypt a remote SSH server in SQLite (`ENVIRONMENT_CREATE` audit) |
+| `PUT` | `/api/v1/environments/{id}` | Update a remote SSH server (preserves existing encrypted secret if omitted) |
+| `DELETE` | `/api/v1/environments/{id}` | Delete a remote SSH server and stop any active SSE metrics polling for it |
 | `GET` | `/api/v1/audit?page=0&size=25&action=&status=` | Paginated audit log query |
 | `GET` | `/api/v1/integrations` | Active integration providers + planned roadmap integrations |
 

@@ -7,3 +7,5 @@ spring:
 dcc:
   metrics:
     enabled: false
+  security:
+    master-key-file: ./target/test-data/.dcc-master.key

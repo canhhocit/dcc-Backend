@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -51,7 +52,7 @@ class DockerControllerTest {
 
     @Test
     void getStatusReturnsHttp200EvenWhenDockerIsOffline() throws Exception {
-        when(dockerService.getStatus()).thenReturn(DockerStatusDto.unavailable("Docker Desktop is not running"));
+        when(dockerService.getStatus("local")).thenReturn(DockerStatusDto.unavailable("Docker Desktop is not running"));
 
         mockMvc.perform(get("/api/v1/docker/status"))
                 .andExpect(status().isOk())
@@ -62,7 +63,7 @@ class DockerControllerTest {
 
     @Test
     void listContainersReturns503WhenDockerUnavailable() throws Exception {
-        when(dockerService.listContainers(true))
+        when(dockerService.listContainers("local", true))
                 .thenThrow(new DockerUnavailableException("Docker Engine is unavailable"));
 
         mockMvc.perform(get("/api/v1/docker/containers").param("all", "true"))
@@ -73,7 +74,7 @@ class DockerControllerTest {
 
     @Test
     void listContainersReturnsSummaries() throws Exception {
-        when(dockerService.listContainers(true)).thenReturn(List.of(
+        when(dockerService.listContainers("local", true)).thenReturn(List.of(
                 new ContainerSummaryDto(
                         "abcdef1234567890",
                         "abcdef123456",
@@ -103,7 +104,7 @@ class DockerControllerTest {
 
     @Test
     void getContainerDetailReturnsEnvKeysOnly() throws Exception {
-        when(dockerService.getContainerDetail("web-nginx")).thenReturn(new ContainerDetailDto(
+        when(dockerService.getContainerDetail("local", "web-nginx")).thenReturn(new ContainerDetailDto(
                 "abcdef1234567890",
                 "abcdef123456",
                 "web-nginx",
@@ -132,11 +133,11 @@ class DockerControllerTest {
 
     @Test
     void containerLifecycleEndpointsWork() throws Exception {
-        when(dockerService.startContainer("web-1"))
+        when(dockerService.startContainer("local", "web-1"))
                 .thenReturn(new ContainerActionResultDto("web-1", "START", true, "Container started successfully"));
-        when(dockerService.stopContainer("web-1"))
+        when(dockerService.stopContainer("local", "web-1"))
                 .thenReturn(new ContainerActionResultDto("web-1", "STOP", true, "Container stopped successfully"));
-        when(dockerService.restartContainer("web-1"))
+        when(dockerService.restartContainer("local", "web-1"))
                 .thenReturn(new ContainerActionResultDto("web-1", "RESTART", true, "Container restarted successfully"));
 
         mockMvc.perform(post("/api/v1/docker/containers/web-1/start"))
@@ -158,8 +159,8 @@ class DockerControllerTest {
         ContainerStatsDto stats = new ContainerStatsDto(
                 "abcdef123456", "web-1", 1.5, 52_428_800L, 1_073_741_824L, 4.88, 1024L, 2048L, 0L, 0L, 8
         );
-        when(dockerService.getAllContainerStats()).thenReturn(List.of(stats));
-        when(dockerService.getContainerStats("abcdef123456")).thenReturn(stats);
+        when(dockerService.getAllContainerStats("local")).thenReturn(List.of(stats));
+        when(dockerService.getContainerStats("local", "abcdef123456")).thenReturn(stats);
 
         mockMvc.perform(get("/api/v1/docker/containers/stats"))
                 .andExpect(status().isOk())
@@ -174,12 +175,12 @@ class DockerControllerTest {
 
     @Test
     void imageEndpointsWorkAndValidatePullReference() throws Exception {
-        when(dockerService.listImages()).thenReturn(List.of(
+        when(dockerService.listImages("local")).thenReturn(List.of(
                 new DockerImageDto("sha256:0123456789abcdef", "0123456789ab", "nginx", "alpine", 43_000_000L, "2026-12-01")
         ));
-        when(dockerService.pullImage(new ImagePullRequest("nginx:alpine")))
+        when(dockerService.pullImage("local", new ImagePullRequest("nginx:alpine")))
                 .thenReturn(new ImagePullResultDto("nginx:alpine", "Image is up to date", List.of("Image is up to date")));
-        when(dockerService.removeImage("0123456789ab", true))
+        when(dockerService.removeImage("local", "0123456789ab", true))
                 .thenReturn(new ImageRemoveResultDto("0123456789ab", true, "Image removed successfully"));
 
         mockMvc.perform(get("/api/v1/docker/images"))
@@ -196,7 +197,7 @@ class DockerControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.removed").value(true));
 
-        when(dockerService.pullImage(any(ImagePullRequest.class)))
+        when(dockerService.pullImage(eq("local"), any(ImagePullRequest.class)))
                 .thenThrow(new ValidationException("Invalid image reference format"));
 
         mockMvc.perform(post("/api/v1/docker/images/pull")

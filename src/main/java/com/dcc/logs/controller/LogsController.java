@@ -25,17 +25,19 @@ public class LogsController {
     public ApiResponse<ContainerLogsDto> getContainerLogs(
             @PathVariable("id") String id,
             @RequestParam(name = "tail", required = false) Integer tail,
-            @RequestParam(name = "timestamps", defaultValue = "true") boolean timestamps
+            @RequestParam(name = "timestamps", defaultValue = "true") boolean timestamps,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
-        return ApiResponse.ok(containerLogService.getLogs(id, tail, timestamps));
+        return ApiResponse.ok(containerLogService.getLogs(envId, id, tail, timestamps));
     }
 
     @GetMapping(value = "/containers/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamContainerLogs(
             @PathVariable("id") String id,
             @RequestParam(name = "tail", defaultValue = "100") Integer tail,
-            @RequestParam(name = "timestamps", defaultValue = "true") boolean timestamps
+            @RequestParam(name = "timestamps", defaultValue = "true") boolean timestamps,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
-        return containerLogService.streamLogs(id, tail, timestamps);
+        return containerLogService.streamLogs(envId, id, tail, timestamps);
     }
 }

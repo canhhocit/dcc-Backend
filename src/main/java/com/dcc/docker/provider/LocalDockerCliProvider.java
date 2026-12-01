@@ -42,7 +42,9 @@ public class LocalDockerCliProvider implements DockerProvider {
             "the system cannot find the file specified",
             "connection refused",
             "no such file or directory",
-            "cannot find the pipe"
+            "cannot find the pipe",
+            "permission denied while trying to connect",
+            "command not found"
     );
 
     private static final List<String> NOT_FOUND_INDICATORS = List.of(
