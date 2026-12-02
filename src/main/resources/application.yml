@@ -42,6 +42,8 @@ dcc:
   ssh:
     connect-timeout-seconds: 10
     command-timeout-seconds: 15
+  audit:
+    enabled: ${DCC_AUDIT_ENABLED:false}
 
 logging:
   level:

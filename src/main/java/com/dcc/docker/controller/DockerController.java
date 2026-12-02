@@ -5,8 +5,10 @@ import com.dcc.docker.dto.ContainerActionResultDto;
 import com.dcc.docker.dto.ContainerDetailDto;
 import com.dcc.docker.dto.ContainerStatsDto;
 import com.dcc.docker.dto.ContainerSummaryDto;
+import com.dcc.docker.dto.DockerHubImageDto;
 import com.dcc.docker.dto.DockerImageDto;
 import com.dcc.docker.dto.DockerStatusDto;
+import com.dcc.docker.dto.DockerVolumeDto;
 import com.dcc.docker.dto.ImagePullRequest;
 import com.dcc.docker.dto.ImagePullResultDto;
 import com.dcc.docker.dto.ImageRemoveResultDto;
@@ -92,5 +94,28 @@ public class DockerController {
             @RequestParam(name = "envId", defaultValue = "local") String envId
     ) {
         return ApiResponse.ok(dockerService.removeImage(envId, id, force));
+    }
+
+    @GetMapping("/volumes")
+    public ApiResponse<List<DockerVolumeDto>> listVolumes(
+            @RequestParam(name = "envId", defaultValue = "local") String envId
+    ) {
+        return ApiResponse.ok(dockerService.listVolumes(envId));
+    }
+
+    @DeleteMapping("/volumes/{name}")
+    public ApiResponse<java.util.Map<String, Object>> removeVolume(
+            @PathVariable("name") String name,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
+    ) {
+        return ApiResponse.ok(dockerService.removeVolume(envId, name));
+    }
+
+    @GetMapping("/hub/search")
+    public ApiResponse<List<DockerHubImageDto>> searchHubImages(
+            @RequestParam(name = "q") String query,
+            @RequestParam(name = "envId", defaultValue = "local") String envId
+    ) {
+        return ApiResponse.ok(dockerService.searchHubImages(envId, query));
     }
 }

@@ -9,8 +9,10 @@ import com.dcc.docker.dto.ContainerActionResultDto;
 import com.dcc.docker.dto.ContainerDetailDto;
 import com.dcc.docker.dto.ContainerStatsDto;
 import com.dcc.docker.dto.ContainerSummaryDto;
+import com.dcc.docker.dto.DockerHubImageDto;
 import com.dcc.docker.dto.DockerImageDto;
 import com.dcc.docker.dto.DockerStatusDto;
+import com.dcc.docker.dto.DockerVolumeDto;
 import com.dcc.docker.dto.ImagePullResultDto;
 import com.dcc.docker.dto.ImageRemoveResultDto;
 import com.dcc.docker.parser.DockerOutputParser;
@@ -211,6 +213,33 @@ public class LocalDockerCliProvider implements DockerProvider {
 
         executeOrThrow("rmi", args, "remove image '" + validId + "'");
         return new ImageRemoveResultDto(validId, true, "Image removed successfully");
+    }
+
+    @Override
+    public List<DockerVolumeDto> listVolumes() {
+        DockerCommandResult result = executeOrThrow(
+                "volume",
+                List.of("ls", "--format", JSON_FORMAT),
+                "list volumes"
+        );
+        return outputParser.parseVolumes(result.stdout());
+    }
+
+    @Override
+    public void removeVolume(String volumeName) {
+        String validName = validator.validateVolumeName(volumeName);
+        executeOrThrow("volume", List.of("rm", validName), "remove volume '" + validName + "'");
+    }
+
+    @Override
+    public List<DockerHubImageDto> searchHubImages(String query) {
+        String validQuery = validator.validateSearchTerm(query);
+        DockerCommandResult result = executeOrThrow(
+                "search",
+                List.of("--limit", "25", "--format", JSON_FORMAT, validQuery),
+                "search Docker Hub for '" + validQuery + "'"
+        );
+        return outputParser.parseHubSearch(result.stdout());
     }
 
     @Override

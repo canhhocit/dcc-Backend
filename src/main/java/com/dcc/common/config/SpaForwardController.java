@@ -15,6 +15,7 @@ public class SpaForwardController {
             "/services",
             "/cicd",
             "/argocd",
+            "/docker",
             "/containers",
             "/images",
             "/logs",

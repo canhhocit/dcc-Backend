@@ -7,8 +7,10 @@ import com.dcc.docker.dto.ContainerActionResultDto;
 import com.dcc.docker.dto.ContainerDetailDto;
 import com.dcc.docker.dto.ContainerStatsDto;
 import com.dcc.docker.dto.ContainerSummaryDto;
+import com.dcc.docker.dto.DockerHubImageDto;
 import com.dcc.docker.dto.DockerImageDto;
 import com.dcc.docker.dto.DockerStatusDto;
+import com.dcc.docker.dto.DockerVolumeDto;
 import com.dcc.docker.dto.ImagePullRequest;
 import com.dcc.docker.dto.ImagePullResultDto;
 import com.dcc.docker.dto.ImageRemoveResultDto;
@@ -192,6 +194,21 @@ public class DockerService {
             auditService.record("IMAGE_REMOVE", "IMAGE", validId, "FAILED", withEnv(envId, safeErrorMessage(ex)));
             throw ex;
         }
+    }
+
+    public List<DockerVolumeDto> listVolumes(String envId) {
+        return provider(envId).listVolumes();
+    }
+
+    public java.util.Map<String, Object> removeVolume(String envId, String name) {
+        String validName = validator.validateVolumeName(name);
+        provider(envId).removeVolume(validName);
+        return java.util.Map.of("volumeName", validName, "removed", true, "message", "Volume removed successfully");
+    }
+
+    public List<DockerHubImageDto> searchHubImages(String envId, String query) {
+        String validQuery = validator.validateSearchTerm(query);
+        return provider(envId).searchHubImages(validQuery);
     }
 
     private DockerProvider provider(String envId) {

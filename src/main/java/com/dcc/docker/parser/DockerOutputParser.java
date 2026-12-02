@@ -8,6 +8,8 @@ import com.dcc.docker.dto.ContainerStatsDto;
 import com.dcc.docker.dto.ContainerSummaryDto;
 import com.dcc.docker.dto.DockerImageDto;
 import com.dcc.docker.dto.DockerStatusDto;
+import com.dcc.docker.dto.DockerVolumeDto;
+import com.dcc.docker.dto.DockerHubImageDto;
 import com.dcc.logs.dto.LogLineDto;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -243,6 +245,58 @@ public class DockerOutputParser {
             ));
         }
         return images;
+    }
+
+    public List<DockerVolumeDto> parseVolumes(String stdout) {
+        List<DockerVolumeDto> volumes = new ArrayList<>();
+        if (stdout == null || stdout.isBlank()) {
+            return volumes;
+        }
+        for (String line : stdout.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            try {
+                JsonNode node = objectMapper.readTree(trimmed);
+                volumes.add(new DockerVolumeDto(
+                        node.path("Name").asText(""),
+                        node.path("Driver").asText(""),
+                        node.path("Mountpoint").asText(""),
+                        node.path("Scope").asText("local")
+                ));
+            } catch (Exception ignored) {
+            }
+        }
+        return volumes;
+    }
+
+    public List<DockerHubImageDto> parseHubSearch(String stdout) {
+        List<DockerHubImageDto> results = new ArrayList<>();
+        if (stdout == null || stdout.isBlank()) {
+            return results;
+        }
+        for (String line : stdout.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            try {
+                JsonNode node = objectMapper.readTree(trimmed);
+                int stars = 0;
+                try {
+                    stars = Integer.parseInt(node.path("StarCount").asText("0").trim());
+                } catch (NumberFormatException ignored) {
+                }
+                String officialStr = node.path("IsOfficial").asText("");
+                String autoStr = node.path("IsAutomated").asText("");
+                results.add(new DockerHubImageDto(
+                        node.path("Name").asText(""),
+                        node.path("Description").asText(""),
+                        stars,
+                        "true".equalsIgnoreCase(officialStr) || "[OK]".equalsIgnoreCase(officialStr),
+                        "true".equalsIgnoreCase(autoStr) || "[OK]".equalsIgnoreCase(autoStr)
+                ));
+            } catch (Exception ignored) {
+            }
+        }
+        return results;
     }
 
     public LogLineDto parseLogLine(String rawLine, String stream, boolean timestampsRequested) {

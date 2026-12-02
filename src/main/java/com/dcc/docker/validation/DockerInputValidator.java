@@ -23,7 +23,9 @@ public class DockerInputValidator {
             "images",
             "pull",
             "rmi",
-            "logs"
+            "logs",
+            "volume",
+            "search"
     );
 
     private static final Pattern CONTAINER_ID_PATTERN =
@@ -54,6 +56,29 @@ public class DockerInputValidator {
             throw new ValidationException("Invalid container ID or name format");
         }
         return containerId;
+    }
+
+    public String validateVolumeName(String volumeName) {
+        if (volumeName == null || volumeName.isEmpty()) {
+            throw new ValidationException("Volume name must not be empty");
+        }
+        if (volumeName.startsWith("-") || containsWhitespace(volumeName)
+                || !CONTAINER_ID_PATTERN.matcher(volumeName).matches()) {
+            throw new ValidationException("Invalid Docker volume name format");
+        }
+        return volumeName;
+    }
+
+    public String validateSearchTerm(String query) {
+        if (query == null || query.isBlank()) {
+            throw new ValidationException("Search query must not be empty");
+        }
+        String trimmed = query.trim();
+        if (trimmed.length() > 80 || trimmed.startsWith("-") || containsWhitespace(trimmed)
+                || !Pattern.matches("^[a-zA-Z0-9._/-]{1,80}$", trimmed)) {
+            throw new ValidationException("Invalid Docker Hub search query");
+        }
+        return trimmed;
     }
 
     public String validateImageId(String imageId) {
