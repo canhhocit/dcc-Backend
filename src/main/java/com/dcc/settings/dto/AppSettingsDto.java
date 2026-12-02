@@ -32,6 +32,6 @@ public record AppSettingsDto(
         String theme
 ) {
     public static AppSettingsDto defaults() {
-        return new AppSettingsDto(2, 60, 200, 15, "docker", "dark");
+        return new AppSettingsDto(2, 60, 200, 15, "docker", "light");
     }
 }

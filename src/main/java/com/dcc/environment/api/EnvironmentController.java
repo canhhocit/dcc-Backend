@@ -8,6 +8,7 @@ import com.dcc.environment.dto.EnvironmentTestRequest;
 import com.dcc.environment.dto.EnvironmentTestResultDto;
 import com.dcc.environment.dto.EnvironmentUpsertRequest;
 import com.dcc.environment.dto.ImportDiscoveredVmRequest;
+import com.dcc.environment.dto.VmTelemetryDto;
 import com.dcc.environment.service.EnvironmentService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -80,5 +81,10 @@ public class EnvironmentController {
             @RequestBody ImportDiscoveredVmRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(environmentService.importDiscoveredVm(id, request)));
+    }
+
+    @GetMapping("/{id}/vm-telemetry")
+    public ApiResponse<List<VmTelemetryDto>> getVmTelemetry(@PathVariable("id") String id) {
+        return ApiResponse.ok(environmentService.getVmTelemetry(id));
     }
 }

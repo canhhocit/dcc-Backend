@@ -13,6 +13,7 @@ import com.dcc.environment.dto.EnvironmentTestRequest;
 import com.dcc.environment.dto.EnvironmentTestResultDto;
 import com.dcc.environment.dto.EnvironmentUpsertRequest;
 import com.dcc.environment.dto.ImportDiscoveredVmRequest;
+import com.dcc.environment.dto.VmTelemetryDto;
 import com.dcc.environment.entity.RemoteEnvironmentEntity;
 import com.dcc.environment.event.EnvironmentChangedEvent;
 import com.dcc.environment.repository.RemoteEnvironmentRepository;
@@ -30,8 +31,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -468,6 +471,50 @@ public class EnvironmentService {
         return parseDiscoveredVms(res.stdout(), hostEnv.id(), existingAll);
     }
 
+    @Transactional(readOnly = true)
+    public List<VmTelemetryDto> getVmTelemetry(String hostEnvId) {
+        ResolvedRemoteEnvironment hostEnv = resolveRemoteEnvironment(hostEnvId);
+        String cmd =
+                "HOST_MEM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0); " +
+                "echo \"HOST_MEM_KB=$HOST_MEM_KB\"; " +
+                "if command -v virsh >/dev/null 2>&1; then " +
+                "  virsh list --all --name 2>/dev/null | while IFS= read -r vm; do " +
+                "    [ -z \"$vm\" ] && continue; " +
+                "    info=$(virsh dominfo \"$vm\" 2>/dev/null); " +
+                "    st=$(printf '%s\\n' \"$info\" | awk -F: '/^State:/{gsub(/^[ \\t]+|[ \\t]+$/, \"\", $2); print $2; exit}'); " +
+                "    vcpu=$(printf '%s\\n' \"$info\" | awk -F: '/^CPU\\(s\\):/{gsub(/[^0-9]/, \"\", $2); print $2; exit}'); " +
+                "    maxk=$(printf '%s\\n' \"$info\" | awk -F: '/^Max memory:/{gsub(/[^0-9]/, \"\", $2); print $2; exit}'); " +
+                "    curk=$(printf '%s\\n' \"$info\" | awk -F: '/^Used memory:/{gsub(/[^0-9]/, \"\", $2); print $2; exit}'); " +
+                "    pid=$(cat \"/run/libvirt/qemu/$vm.pid\" 2>/dev/null || cat \"/var/run/libvirt/qemu/$vm.pid\" 2>/dev/null || pgrep -f \"guest=$vm[, ]\" | head -n1); " +
+                "    pcpu=''; rss=''; started=''; " +
+                "    if [ -n \"$pid\" ] && [ -d \"/proc/$pid\" ]; then " +
+                "      pstat=$(ps -p \"$pid\" -o pcpu=,rss=,lstart= 2>/dev/null); " +
+                "      pcpu=$(printf '%s' \"$pstat\" | awk '{print $1}'); " +
+                "      rss=$(printf '%s' \"$pstat\" | awk '{print $2}'); " +
+                "      started=$(printf '%s' \"$pstat\" | awk '{print $4 \" \" $5 \" \" substr($6,1,5)}'); " +
+                "    fi; " +
+                "    printf 'VM|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$vm\" \"$st\" \"$pid\" \"$vcpu\" \"$rss\" \"$curk\" \"$maxk\" \"$pcpu\" \"$started\"; " +
+                "  done; " +
+                "fi";
+
+        SshCommandResult res = sshClientService.exec(hostEnv.connectionSpec(), cmd, commandTimeout);
+        if (res.timedOut()) {
+            throw new SshOperationException("SSH_TIMEOUT", "Timed out reading VM telemetry on " + hostEnv.name());
+        }
+
+        String userId = AuthContext.currentUserId();
+        List<RemoteEnvironmentEntity> existingAll = userId != null
+                ? repository.findAllByUserIdOrderByNameAsc(userId)
+                : repository.findAllByOrderByNameAsc();
+        Map<String, String> envIdByName = new HashMap<>();
+        for (RemoteEnvironmentEntity env : existingAll) {
+            if (hostEnv.id().equals(env.getJumpEnvId())) {
+                envIdByName.put(env.getName().toLowerCase(Locale.ROOT), env.getId());
+            }
+        }
+        return parseVmTelemetry(res.stdout(), envIdByName);
+    }
+
     @Transactional
     public EnvironmentDto importDiscoveredVm(String hostEnvId, ImportDiscoveredVmRequest request) {
         if (request == null) {
@@ -544,6 +591,61 @@ public class EnvironmentService {
                 "Imported VM '" + saved.getName() + "' (" + saved.getHost() + ") via jump host '" + jumpEntity.getName() + "'"
         );
         return toDto(saved);
+    }
+
+    private static List<VmTelemetryDto> parseVmTelemetry(String stdout, Map<String, String> envIdByName) {
+        List<VmTelemetryDto> list = new ArrayList<>();
+        if (stdout == null || stdout.isBlank()) return list;
+        long hostMemKb = 0L;
+        for (String rawLine : stdout.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.startsWith("HOST_MEM_KB=")) {
+                Long parsed = parseLongOrNull(line.substring("HOST_MEM_KB=".length()));
+                hostMemKb = parsed != null ? parsed : 0L;
+                continue;
+            }
+            if (!line.startsWith("VM|")) continue;
+            String[] parts = line.split("\\|", -1);
+            if (parts.length < 10) continue;
+            String name = parts[1].trim();
+            if (name.isEmpty()) continue;
+            String state = parts[2].trim();
+            String pid = parts[3].trim().isEmpty() ? null : parts[3].trim();
+            Integer vcpus = parseIntOrNull(parts[4].trim());
+            Long rssKb = parseLongOrNull(parts[5].trim());
+            Long curKb = parseLongOrNull(parts[6].trim());
+            Long maxKb = parseLongOrNull(parts[7].trim());
+            Double cpuPct = parseDoubleOrNull(parts[8].trim());
+            String startedAt = parts[9].trim().isEmpty() ? null : parts[9].trim();
+
+            Long rssBytes = rssKb != null ? rssKb * 1024L : null;
+            Double rssPct = (rssKb != null && hostMemKb > 0)
+                    ? Math.round((rssKb * 1000.0) / hostMemKb) / 10.0
+                    : null;
+            Long curBytes = curKb != null ? curKb * 1024L : null;
+            Long maxBytes = maxKb != null ? maxKb * 1024L : null;
+
+            list.add(new VmTelemetryDto(
+                    name, state, pid, vcpus, rssBytes, rssPct, curBytes, maxBytes, cpuPct, startedAt,
+                    envIdByName.get(name.toLowerCase(Locale.ROOT))
+            ));
+        }
+        return list;
+    }
+
+    private static Integer parseIntOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try { return Integer.parseInt(raw); } catch (NumberFormatException ex) { return null; }
+    }
+
+    private static Long parseLongOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try { return Long.parseLong(raw); } catch (NumberFormatException ex) { return null; }
+    }
+
+    private static Double parseDoubleOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try { return Double.parseDouble(raw); } catch (NumberFormatException ex) { return null; }
     }
 
     static List<DiscoveredVmDto> parseDiscoveredVms(String stdout, String jumpEnvId, List<RemoteEnvironmentEntity> existing) {

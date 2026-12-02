@@ -29,7 +29,7 @@ public class UserSettingsEntity {
     private String dockerCliPath = "docker";
 
     @Column(name = "theme", nullable = false)
-    private String theme = "dark";
+    private String theme = "light";
 
     @Column(name = "updated_at", nullable = false)
     private String updatedAt;
