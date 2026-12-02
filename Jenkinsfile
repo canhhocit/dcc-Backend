@@ -54,12 +54,10 @@ pipeline {
                         SCP_OPTS="-i ${SSH_KEY} -P ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
 
                         scp ${SCP_OPTS} target/dcc-backend-0.1.0.jar ${SSH_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/dcc-backend.jar.new
-                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "
-                            mv ${REMOTE_DIR}/dcc-backend.jar.new ${REMOTE_DIR}/dcc-backend.jar &&
-                            sudo systemctl restart ${SERVICE_NAME} &&
-                            sleep 5 &&
-                            curl -fsS http://127.0.0.1:8085/api/v1/auth/me >/dev/null || [ \$? -eq 22 ]
-                        "
+                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "mv ${REMOTE_DIR}/dcc-backend.jar.new ${REMOTE_DIR}/dcc-backend.jar && sudo systemctl restart ${SERVICE_NAME} && sleep 5"
+                        CODE=$(ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8085/api/v1/auth/me")
+                        echo "Backend health HTTP status: ${CODE}"
+                        [ "${CODE}" = "401" ] || [ "${CODE}" = "200" ]
                     '''
                 }
             }
