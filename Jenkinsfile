@@ -12,8 +12,8 @@ pipeline {
         DEPLOY_USER = 'amz'
         DEPLOY_HOST = '118.70.117.152'
         DEPLOY_PORT = '5505'
-        REMOTE_DIR  = '/opt/dcc'
-        SERVICE_NAME = 'dcc'
+        REMOTE_DIR  = '/opt/devops-control-center'
+        SERVICE_NAME = 'devops-control-center'
         SSH_CRED_ID = 'dcc-server-ssh'
     }
 
