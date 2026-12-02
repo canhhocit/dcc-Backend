@@ -21,17 +21,21 @@ pipeline {
         stage('Build JAR') {
             steps {
                 sh '''
+                    set -e
                     if command -v mvn >/dev/null 2>&1; then
                         mvn -B clean package -DskipTests
                     else
-                        mkdir -p /var/jenkins_home/.m2
-                        docker run --rm --memory=768m --cpus=1 \
+                        CID=$(docker create --memory=768m --cpus=1 \
                             -e MAVEN_OPTS="-Xms128m -Xmx512m" \
-                            -v "$PWD":/app \
-                            -v /var/jenkins_home/.m2:/root/.m2 \
+                            -v dcc_m2_cache:/root/.m2 \
                             -w /app \
                             maven:3.9-eclipse-temurin-17 \
-                            mvn -B clean package -DskipTests
+                            mvn -B clean package -DskipTests)
+                        trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+                        docker cp "$PWD"/. "$CID":/app
+                        docker start -a "$CID"
+                        mkdir -p target
+                        docker cp "$CID":/app/target/dcc-backend-0.1.0.jar target/dcc-backend-0.1.0.jar
                     fi
                 '''
             }
