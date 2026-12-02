@@ -168,6 +168,7 @@ public class HttpJenkinsClient implements JenkinsClient {
 
         String crumbField = null;
         String crumbValue = null;
+        List<String> sessionCookies = List.of();
         try {
             HttpRequest crumbReq = requestBuilder(root + "/crumbIssuer/api/json", username, apiToken).GET().build();
             HttpResponse<String> crumbRes = http.send(crumbReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -175,18 +176,23 @@ public class HttpJenkinsClient implements JenkinsClient {
                 JsonNode crumbNode = objectMapper.readTree(crumbRes.body());
                 crumbField = crumbNode.path("crumbRequestField").asText(null);
                 crumbValue = crumbNode.path("crumb").asText(null);
+                sessionCookies = crumbRes.headers().allValues("Set-Cookie").stream()
+                        .map(c -> c.split(";", 2)[0].trim())
+                        .filter(c -> !c.isEmpty())
+                        .toList();
             }
         } catch (Exception ignored) {
             // Crumb issuer may be disabled or optional with API tokens
         }
 
         try {
-            HttpRequest.Builder buildReq = requestBuilder(root + jobPath + "/build", username, apiToken)
-                    .POST(HttpRequest.BodyPublishers.noBody());
-            if (crumbField != null && !crumbField.isBlank() && crumbValue != null) {
-                buildReq.header(crumbField, crumbValue);
+            HttpResponse<String> res = sendBuildPost(http, root + jobPath + "/build", username, apiToken,
+                    crumbField, crumbValue, sessionCookies);
+            if (res.statusCode() == 400 || res.statusCode() == 405) {
+                // Parameterized Jenkins jobs often reject /build and require /buildWithParameters
+                res = sendBuildPost(http, root + jobPath + "/buildWithParameters", username, apiToken,
+                        crumbField, crumbValue, sessionCookies);
             }
-            HttpResponse<String> res = http.send(buildReq.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (res.statusCode() >= 200 && res.statusCode() < 300) {
                 String queueLoc = res.headers().firstValue("Location").orElse(null);
                 return new JenkinsBuildTriggerResultDto(connectionId, jobName, true, queueLoc,
@@ -224,6 +230,26 @@ public class HttpJenkinsClient implements JenkinsClient {
             long latencyMs = Math.max(0L, (System.nanoTime() - start) / 1_000_000L);
             return new HealthProbeResult(true, null, false, latencyMs, safeMessage(ex));
         }
+    }
+
+    private HttpResponse<String> sendBuildPost(
+            HttpClient http,
+            String url,
+            String username,
+            String apiToken,
+            String crumbField,
+            String crumbValue,
+            List<String> sessionCookies
+    ) throws IOException, InterruptedException {
+        HttpRequest.Builder buildReq = requestBuilder(url, username, apiToken)
+                .POST(HttpRequest.BodyPublishers.noBody());
+        if (crumbField != null && !crumbField.isBlank() && crumbValue != null) {
+            buildReq.header(crumbField, crumbValue);
+        }
+        if (!sessionCookies.isEmpty()) {
+            buildReq.header("Cookie", String.join("; ", sessionCookies));
+        }
+        return http.send(buildReq.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private JsonNode getJson(String uri, String username, String apiToken, boolean insecureTls) {
