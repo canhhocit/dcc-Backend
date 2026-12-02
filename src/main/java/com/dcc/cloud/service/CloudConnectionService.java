@@ -1,6 +1,7 @@
 package com.dcc.cloud.service;
 
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
 import com.dcc.cloud.client.CloudProviderClient;
 import com.dcc.cloud.dto.CloudActionResultDto;
 import com.dcc.cloud.dto.CloudConnectionDto;
@@ -83,26 +84,18 @@ public class CloudConnectionService {
 
     @Transactional(readOnly = true)
     public List<CloudConnectionDto> listConnections(String layer, String provider) {
-        String normalizedLayer = normalizeOptional(layer, "layer");
-        String normalizedProvider = normalizeOptional(provider, "provider");
-        List<CloudConnectionEntity> connections;
-        if (normalizedLayer != null && normalizedProvider != null) {
-            connections = repository.findAllByLayerAndProviderOrderByNameAsc(normalizedLayer, normalizedProvider);
-        } else if (normalizedLayer != null) {
-            connections = repository.findAllByLayerOrderByNameAsc(normalizedLayer);
-        } else if (normalizedProvider != null) {
-            connections = repository.findAllByProviderOrderByNameAsc(normalizedProvider);
-        } else {
-            connections = repository.findAllByOrderByNameAsc();
-        }
-        return connections.stream().map(this::toDto).toList();
+        return filterConnections(layer, provider).stream().map(this::toDto).toList();
     }
 
     @Transactional
     public CloudConnectionDto createConnection(CloudConnectionUpsertRequest request) {
         if (request == null) throw new ValidationException("Cloud connection body is required");
+        String userId = AuthContext.currentUserId();
         String name = required(request.name(), "Connection name is required");
-        if (repository.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCase(userId, name)
+                : repository.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("A cloud connection named '" + name + "' already exists");
         }
         String provider = normalizeProvider(request.provider());
@@ -114,6 +107,7 @@ public class CloudConnectionService {
         String now = Instant.now().toString();
         CloudConnectionEntity entity = new CloudConnectionEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setProvider(provider);
         entity.setLayer(layer);
@@ -133,8 +127,12 @@ public class CloudConnectionService {
     public CloudConnectionDto updateConnection(String id, CloudConnectionUpsertRequest request) {
         if (request == null) throw new ValidationException("Cloud connection body is required");
         CloudConnectionEntity entity = requireConnection(id);
+        String userId = AuthContext.currentUserId();
         String name = required(request.name(), "Connection name is required");
-        if (repository.existsByNameIgnoreCaseAndIdNot(name, entity.getId())) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCaseAndIdNot(userId, name, entity.getId())
+                : repository.existsByNameIgnoreCaseAndIdNot(name, entity.getId());
+        if (exists) {
             throw new ValidationException("A cloud connection named '" + name + "' already exists");
         }
         String provider = normalizeProvider(request.provider());
@@ -223,8 +221,17 @@ public class CloudConnectionService {
     }
 
     private List<CloudConnectionEntity> filterConnections(String layer, String provider) {
+        String userId = AuthContext.currentUserId();
         String normalizedLayer = normalizeOptional(layer, "layer");
         String normalizedProvider = normalizeOptional(provider, "provider");
+        if (userId != null) {
+            if (normalizedLayer != null && normalizedProvider != null) {
+                return repository.findAllByUserIdAndLayerAndProviderOrderByNameAsc(userId, normalizedLayer, normalizedProvider);
+            }
+            if (normalizedLayer != null) return repository.findAllByUserIdAndLayerOrderByNameAsc(userId, normalizedLayer);
+            if (normalizedProvider != null) return repository.findAllByUserIdAndProviderOrderByNameAsc(userId, normalizedProvider);
+            return repository.findAllByUserIdOrderByNameAsc(userId);
+        }
         if (normalizedLayer != null && normalizedProvider != null) {
             return repository.findAllByLayerAndProviderOrderByNameAsc(normalizedLayer, normalizedProvider);
         }
@@ -235,8 +242,13 @@ public class CloudConnectionService {
 
     private CloudConnectionEntity requireConnection(String id) {
         if (id == null || id.isBlank()) throw new ValidationException("Cloud connection ID is required");
-        return repository.findById(id.trim())
+        CloudConnectionEntity entity = repository.findById(id.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Cloud connection not found: " + id));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(entity.getUserId())) {
+            throw new ResourceNotFoundException("Cloud connection not found: " + id);
+        }
+        return entity;
     }
 
     private CloudConnectionDto toDto(CloudConnectionEntity entity) {

@@ -1,11 +1,15 @@
 package com.dcc.settings.service;
 
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
 import com.dcc.common.exception.ValidationException;
 import com.dcc.settings.dto.AppSettingsDto;
 import com.dcc.settings.entity.AppSettingsEntity;
+import com.dcc.settings.entity.UserSettingsEntity;
 import com.dcc.settings.event.SettingsUpdatedEvent;
 import com.dcc.settings.repository.AppSettingsRepository;
+import com.dcc.settings.repository.UserSettingsRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,22 +25,40 @@ public class SettingsService {
     private static final Pattern DISALLOWED_CLI_CHARS = Pattern.compile("[;|&`$<>\\r\\n\\t\"']");
 
     private final AppSettingsRepository repository;
+    private final UserSettingsRepository userSettingsRepository;
     private final AuditService auditService;
     private final ApplicationEventPublisher eventPublisher;
     private final AtomicReference<AppSettingsDto> cachedSettings = new AtomicReference<>();
+
+    @Autowired
+    public SettingsService(
+            AppSettingsRepository repository,
+            UserSettingsRepository userSettingsRepository,
+            AuditService auditService,
+            ApplicationEventPublisher eventPublisher
+    ) {
+        this.repository = repository;
+        this.userSettingsRepository = userSettingsRepository;
+        this.auditService = auditService;
+        this.eventPublisher = eventPublisher;
+    }
 
     public SettingsService(
             AppSettingsRepository repository,
             AuditService auditService,
             ApplicationEventPublisher eventPublisher
     ) {
-        this.repository = repository;
-        this.auditService = auditService;
-        this.eventPublisher = eventPublisher;
+        this(repository, null, auditService, eventPublisher);
     }
 
     @Transactional(readOnly = true)
     public AppSettingsDto getSettings() {
+        String userId = AuthContext.currentUserId();
+        if (userId != null && userSettingsRepository != null) {
+            return userSettingsRepository.findById(userId)
+                    .map(this::toUserDto)
+                    .orElseGet(AppSettingsDto::defaults);
+        }
         AppSettingsDto cached = cachedSettings.get();
         if (cached != null) {
             return cached;
@@ -53,6 +75,21 @@ public class SettingsService {
         validateRequest(request);
 
         String trimmedCliPath = request.dockerCliPath().trim();
+        String userId = AuthContext.currentUserId();
+        if (userId != null && userSettingsRepository != null) {
+            UserSettingsEntity userEntity = userSettingsRepository.findById(userId)
+                    .orElseGet(UserSettingsEntity::new);
+            userEntity.setUserId(userId);
+            userEntity.setMetricsIntervalSeconds(request.metricsIntervalSeconds());
+            userEntity.setMetricsHistorySize(request.metricsHistorySize());
+            userEntity.setDefaultLogTail(request.defaultLogTail());
+            userEntity.setDockerCommandTimeoutSeconds(request.dockerCommandTimeoutSeconds());
+            userEntity.setDockerCliPath(trimmedCliPath);
+            userEntity.setTheme(request.theme());
+            userEntity.setUpdatedAt(Instant.now().toString());
+            UserSettingsEntity savedUser = userSettingsRepository.save(userEntity);
+            return toUserDto(savedUser);
+        }
 
         AppSettingsEntity entity = repository.findById(AppSettingsEntity.SINGLETON_ID)
                 .orElseGet(AppSettingsEntity::new);
@@ -115,6 +152,17 @@ public class SettingsService {
     }
 
     private AppSettingsDto toDto(AppSettingsEntity entity) {
+        return new AppSettingsDto(
+                entity.getMetricsIntervalSeconds(),
+                entity.getMetricsHistorySize(),
+                entity.getDefaultLogTail(),
+                entity.getDockerCommandTimeoutSeconds(),
+                entity.getDockerCliPath(),
+                entity.getTheme()
+        );
+    }
+
+    private AppSettingsDto toUserDto(UserSettingsEntity entity) {
         return new AppSettingsDto(
                 entity.getMetricsIntervalSeconds(),
                 entity.getMetricsHistorySize(),

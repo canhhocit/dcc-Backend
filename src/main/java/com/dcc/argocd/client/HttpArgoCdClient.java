@@ -44,6 +44,47 @@ public class HttpArgoCdClient implements ArgoCdClient {
     }
 
     @Override
+    public String createSession(String baseUrl, String username, String password, boolean insecureTls) {
+        String root = normalizeBaseUrl(baseUrl);
+        try {
+            String payload = objectMapper.writeValueAsString(
+                    java.util.Map.of("username", username, "password", password)
+            );
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(root + "/api/v1/session"))
+                    .timeout(TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> res = client(insecureTls).send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                JsonNode json = objectMapper.readTree(res.body());
+                String token = json.path("token").asText("");
+                if (token.isBlank()) {
+                    throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_AUTH_ERROR",
+                            "ArgoCD session response did not contain a token");
+                }
+                return token;
+            }
+            if (res.statusCode() == 401 || res.statusCode() == 403) {
+                throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_AUTH_ERROR",
+                        "ArgoCD login failed: invalid username or password (HTTP " + res.statusCode() + ")");
+            }
+            throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_API_ERROR",
+                    "ArgoCD session login failed (HTTP " + res.statusCode() + ")");
+        } catch (DccException ex) {
+            throw ex;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_API_ERROR", "ArgoCD login interrupted");
+        } catch (Exception ex) {
+            throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_API_ERROR",
+                    "Unable to reach ArgoCD for login: " + safeMessage(ex));
+        }
+    }
+
+    @Override
     public ArgoCdTestResultDto testConnection(String baseUrl, String token, boolean insecureTls) {
         String root = normalizeBaseUrl(baseUrl);
         long start = System.nanoTime();
@@ -75,6 +116,10 @@ public class HttpArgoCdClient implements ArgoCdClient {
         HttpRequest req = requestBuilder(root + "/api/v1/applications", token).GET().build();
         try {
             HttpResponse<String> res = client(insecureTls).send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (res.statusCode() == 401 || res.statusCode() == 403) {
+                throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_AUTH_ERROR",
+                        "ArgoCD authentication failed (HTTP " + res.statusCode() + ")");
+            }
             if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_API_ERROR",
                         "ArgoCD API returned HTTP " + res.statusCode());
@@ -118,6 +163,10 @@ public class HttpArgoCdClient implements ArgoCdClient {
             if (res.statusCode() >= 200 && res.statusCode() < 300) {
                 return new ArgoCdSyncResultDto(connectionId, appName, true,
                         "Triggered sync for ArgoCD application '" + appName + "'");
+            }
+            if (res.statusCode() == 401 || res.statusCode() == 403) {
+                throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_AUTH_ERROR",
+                        "ArgoCD authentication failed during sync (HTTP " + res.statusCode() + ")");
             }
             throw new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_SYNC_FAILED",
                     "ArgoCD rejected sync (HTTP " + res.statusCode() + ")");

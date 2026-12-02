@@ -12,7 +12,10 @@ public class RemoteEnvironmentEntity {
     @Id
     private String id;
 
-    @Column(name = "name", nullable = false, unique = true)
+    @Column(name = "user_id")
+    private String userId;
+
+    @Column(name = "name", nullable = false)
     private String name;
 
     @Column(name = "type", nullable = false)
@@ -69,6 +72,14 @@ public class RemoteEnvironmentEntity {
 
     public void setId(String id) {
         this.id = id;
+    }
+
+    public String getUserId() {
+        return userId;
+    }
+
+    public void setUserId(String userId) {
+        this.userId = userId;
     }
 
     public String getName() {

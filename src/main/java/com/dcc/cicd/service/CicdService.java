@@ -1,6 +1,7 @@
 package com.dcc.cicd.service;
 
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
 import com.dcc.cicd.client.JenkinsClient;
 import com.dcc.cicd.dto.DeployMonitorDto;
 import com.dcc.cicd.dto.DeployMonitorStatusDto;
@@ -65,7 +66,11 @@ public class CicdService {
 
     @Transactional(readOnly = true)
     public List<JenkinsConnectionDto> listJenkinsConnections() {
-        return jenkinsRepo.findAllByOrderByNameAsc().stream().map(this::toDto).toList();
+        String userId = AuthContext.currentUserId();
+        List<JenkinsConnectionEntity> list = userId != null
+                ? jenkinsRepo.findAllByUserIdOrderByNameAsc(userId)
+                : jenkinsRepo.findAllByOrderByNameAsc();
+        return list.stream().map(this::toDto).toList();
     }
 
     @Transactional(readOnly = true)
@@ -75,8 +80,7 @@ public class CicdService {
         }
         JenkinsConnectionEntity existing = null;
         if (req.connectionId() != null && !req.connectionId().isBlank()) {
-            existing = jenkinsRepo.findById(req.connectionId().trim())
-                    .orElseThrow(() -> new ResourceNotFoundException("Jenkins connection not found: " + req.connectionId()));
+            existing = requireJenkins(req.connectionId());
         }
         String baseUrl = validateHttpUrl(firstNonBlank(req.baseUrl(), existing != null ? existing.getBaseUrl() : null), "Jenkins URL");
         String username = requireNonBlank(firstNonBlank(req.username(), existing != null ? existing.getUsername() : null), "Jenkins username is required");
@@ -95,8 +99,12 @@ public class CicdService {
         if (req == null) {
             throw new ValidationException("Jenkins connection body is required");
         }
+        String userId = AuthContext.currentUserId();
         String name = requireNonBlank(req.name(), "Connection name is required");
-        if (jenkinsRepo.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? jenkinsRepo.existsByUserIdAndNameIgnoreCase(userId, name)
+                : jenkinsRepo.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("A Jenkins connection named '" + name + "' already exists");
         }
         String baseUrl = validateHttpUrl(req.baseUrl(), "Jenkins URL");
@@ -106,6 +114,7 @@ public class CicdService {
         String now = Instant.now().toString();
         JenkinsConnectionEntity entity = new JenkinsConnectionEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setBaseUrl(baseUrl);
         entity.setUsername(username);
@@ -126,8 +135,12 @@ public class CicdService {
             throw new ValidationException("Jenkins connection body is required");
         }
         JenkinsConnectionEntity entity = requireJenkins(id);
+        String userId = AuthContext.currentUserId();
         String name = requireNonBlank(req.name(), "Connection name is required");
-        if (jenkinsRepo.existsByNameIgnoreCaseAndIdNot(name, entity.getId())) {
+        boolean exists = userId != null
+                ? jenkinsRepo.existsByUserIdAndNameIgnoreCaseAndIdNot(userId, name, entity.getId())
+                : jenkinsRepo.existsByNameIgnoreCaseAndIdNot(name, entity.getId());
+        if (exists) {
             throw new ValidationException("A Jenkins connection named '" + name + "' already exists");
         }
         String baseUrl = validateHttpUrl(req.baseUrl(), "Jenkins URL");
@@ -196,7 +209,11 @@ public class CicdService {
 
     @Transactional(readOnly = true)
     public List<DeployMonitorDto> listMonitors() {
-        return monitorRepo.findAllByOrderByNameAsc().stream().map(this::toMonitorDto).toList();
+        String userId = AuthContext.currentUserId();
+        List<DeployMonitorEntity> list = userId != null
+                ? monitorRepo.findAllByUserIdOrderByNameAsc(userId)
+                : monitorRepo.findAllByOrderByNameAsc();
+        return list.stream().map(this::toMonitorDto).toList();
     }
 
     @Transactional
@@ -204,8 +221,12 @@ public class CicdService {
         if (req == null) {
             throw new ValidationException("Deploy monitor request body is required");
         }
+        String userId = AuthContext.currentUserId();
         String name = requireNonBlank(req.name(), "Monitor name is required");
-        if (monitorRepo.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? monitorRepo.existsByUserIdAndNameIgnoreCase(userId, name)
+                : monitorRepo.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("A deploy monitor named '" + name + "' already exists");
         }
         JenkinsConnectionEntity conn = requireJenkins(req.jenkinsConnectionId());
@@ -226,6 +247,7 @@ public class CicdService {
         String now = Instant.now().toString();
         DeployMonitorEntity entity = new DeployMonitorEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setJenkinsConnectionId(conn.getId());
         entity.setJobName(jobName);
@@ -243,8 +265,7 @@ public class CicdService {
 
     @Transactional
     public Map<String, Object> deleteMonitor(String id) {
-        DeployMonitorEntity entity = monitorRepo.findById(id.trim())
-                .orElseThrow(() -> new ResourceNotFoundException("Deploy monitor not found: " + id));
+        DeployMonitorEntity entity = requireMonitor(id);
         monitorRepo.delete(entity);
         auditService.record("DEPLOY_MONITOR_DELETE", "DEPLOY_MONITOR", entity.getId(), "SUCCESS",
                 "Deleted deploy monitor '" + entity.getName() + "'");
@@ -253,8 +274,7 @@ public class CicdService {
 
     @Transactional(readOnly = true)
     public DeployMonitorStatusDto getMonitorStatus(String id) {
-        DeployMonitorEntity monitor = monitorRepo.findById(id.trim())
-                .orElseThrow(() -> new ResourceNotFoundException("Deploy monitor not found: " + id));
+        DeployMonitorEntity monitor = requireMonitor(id);
 
         boolean jenkinsConnected = false;
         Integer buildNum = null;
@@ -344,8 +364,26 @@ public class CicdService {
         if (id == null || id.isBlank()) {
             throw new ValidationException("Jenkins connection ID is required");
         }
-        return jenkinsRepo.findById(id.trim())
+        JenkinsConnectionEntity entity = jenkinsRepo.findById(id.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Jenkins connection not found: " + id));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(entity.getUserId())) {
+            throw new ResourceNotFoundException("Jenkins connection not found: " + id);
+        }
+        return entity;
+    }
+
+    private DeployMonitorEntity requireMonitor(String id) {
+        if (id == null || id.isBlank()) {
+            throw new ValidationException("Deploy monitor ID is required");
+        }
+        DeployMonitorEntity entity = monitorRepo.findById(id.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Deploy monitor not found: " + id));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(entity.getUserId())) {
+            throw new ResourceNotFoundException("Deploy monitor not found: " + id);
+        }
+        return entity;
     }
 
     private JenkinsConnectionDto toDto(JenkinsConnectionEntity e) {

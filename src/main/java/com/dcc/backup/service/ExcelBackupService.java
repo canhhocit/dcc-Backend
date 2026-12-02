@@ -3,6 +3,7 @@ package com.dcc.backup.service;
 import com.dcc.argocd.entity.ArgoCdConnectionEntity;
 import com.dcc.argocd.repository.ArgoCdConnectionRepository;
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
 import com.dcc.backup.dto.ExcelImportResultDto;
 import com.dcc.backup.dto.ExcelImportResultDto.ScopeSummary;
 import com.dcc.cicd.entity.DeployMonitorEntity;
@@ -149,7 +150,10 @@ public class ExcelBackupService {
     }
 
     private void writeServersSheet(XSSFWorkbook wb, CellStyle headerStyle, boolean includeSecrets) {
-        List<RemoteEnvironmentEntity> all = environmentRepo.findAll();
+        String userId = AuthContext.currentUserId();
+        List<RemoteEnvironmentEntity> all = new ArrayList<>(userId != null
+                ? environmentRepo.findAllByUserIdOrderByNameAsc(userId)
+                : environmentRepo.findAll());
         Map<String, String> idToName = new HashMap<>();
         for (RemoteEnvironmentEntity e : all) {
             idToName.put(e.getId(), e.getName());
@@ -189,11 +193,15 @@ public class ExcelBackupService {
     }
 
     private void writeJenkinsSheet(XSSFWorkbook wb, CellStyle headerStyle, boolean includeSecrets) {
+        String userId = AuthContext.currentUserId();
+        List<JenkinsConnectionEntity> list = userId != null
+                ? jenkinsRepo.findAllByUserIdOrderByNameAsc(userId)
+                : jenkinsRepo.findAll();
         Sheet sheet = wb.createSheet("Jenkins");
         List<String> headers = List.of("name", "base_url", "username", "api_token", "insecure_tls");
         writeHeader(sheet, headerStyle, headers);
         int rowIdx = 1;
-        for (JenkinsConnectionEntity j : jenkinsRepo.findAll()) {
+        for (JenkinsConnectionEntity j : list) {
             writeRow(sheet, rowIdx++, List.of(
                     nonNull(j.getName()),
                     nonNull(j.getBaseUrl()),
@@ -206,16 +214,22 @@ public class ExcelBackupService {
     }
 
     private void writeDeployMonitorsSheet(XSSFWorkbook wb, CellStyle headerStyle) {
+        String userId = AuthContext.currentUserId();
         Map<String, String> jenkinsIdToName = new HashMap<>();
-        jenkinsRepo.findAll().forEach(j -> jenkinsIdToName.put(j.getId(), j.getName()));
+        (userId != null ? jenkinsRepo.findAllByUserIdOrderByNameAsc(userId) : jenkinsRepo.findAll())
+                .forEach(j -> jenkinsIdToName.put(j.getId(), j.getName()));
         Map<String, String> envIdToName = new HashMap<>();
-        environmentRepo.findAll().forEach(e -> envIdToName.put(e.getId(), e.getName()));
+        (userId != null ? environmentRepo.findAllByUserIdOrderByNameAsc(userId) : environmentRepo.findAll())
+                .forEach(e -> envIdToName.put(e.getId(), e.getName()));
 
         Sheet sheet = wb.createSheet("DeployMonitors");
         List<String> headers = List.of("name", "jenkins_name", "job_name", "server_name", "service_name", "health_url");
         writeHeader(sheet, headerStyle, headers);
         int rowIdx = 1;
-        for (DeployMonitorEntity m : monitorRepo.findAll()) {
+        List<DeployMonitorEntity> monitors = userId != null
+                ? monitorRepo.findAllByUserIdOrderByNameAsc(userId)
+                : monitorRepo.findAll();
+        for (DeployMonitorEntity m : monitors) {
             writeRow(sheet, rowIdx++, List.of(
                     nonNull(m.getName()),
                     jenkinsIdToName.getOrDefault(m.getJenkinsConnectionId(), ""),
@@ -229,11 +243,15 @@ public class ExcelBackupService {
     }
 
     private void writeArgoCdSheet(XSSFWorkbook wb, CellStyle headerStyle, boolean includeSecrets) {
+        String userId = AuthContext.currentUserId();
+        List<ArgoCdConnectionEntity> list = userId != null
+                ? argoRepo.findAllByUserIdOrderByNameAsc(userId)
+                : argoRepo.findAll();
         Sheet sheet = wb.createSheet("ArgoCD");
         List<String> headers = List.of("name", "base_url", "auth_token", "insecure_tls");
         writeHeader(sheet, headerStyle, headers);
         int rowIdx = 1;
-        for (ArgoCdConnectionEntity a : argoRepo.findAll()) {
+        for (ArgoCdConnectionEntity a : list) {
             writeRow(sheet, rowIdx++, List.of(
                     nonNull(a.getName()),
                     nonNull(a.getBaseUrl()),
@@ -245,11 +263,15 @@ public class ExcelBackupService {
     }
 
     private void writeCloudAppsSheet(XSSFWorkbook wb, CellStyle headerStyle, boolean includeSecrets) {
+        String userId = AuthContext.currentUserId();
+        List<CloudConnectionEntity> list = userId != null
+                ? cloudRepo.findAllByUserIdOrderByNameAsc(userId)
+                : cloudRepo.findAll();
         Sheet sheet = wb.createSheet("CloudApps");
         List<String> headers = List.of("name", "provider", "layer", "base_url", "project_ref", "api_token", "health_check_url");
         writeHeader(sheet, headerStyle, headers);
         int rowIdx = 1;
-        for (CloudConnectionEntity c : cloudRepo.findAll()) {
+        for (CloudConnectionEntity c : list) {
             writeRow(sheet, rowIdx++, List.of(
                     nonNull(c.getName()),
                     nonNull(c.getProvider()),
@@ -264,8 +286,10 @@ public class ExcelBackupService {
     }
 
     private ScopeSummary importServers(Sheet sheet, boolean overwrite, List<String> warnings) {
+        String userId = AuthContext.currentUserId();
         Map<String, RemoteEnvironmentEntity> byName = new HashMap<>();
-        environmentRepo.findAll().forEach(e -> byName.put(e.getName().toLowerCase(Locale.ROOT), e));
+        (userId != null ? environmentRepo.findAllByUserIdOrderByNameAsc(userId) : environmentRepo.findAll())
+                .forEach(e -> byName.put(e.getName().toLowerCase(Locale.ROOT), e));
 
         int imported = 0, updated = 0, skipped = 0;
         List<Map<String, String>> rows = readRows(sheet);
@@ -289,6 +313,7 @@ public class ExcelBackupService {
             RemoteEnvironmentEntity entity = existing != null ? existing : new RemoteEnvironmentEntity();
             if (existing == null) {
                 entity.setId(UUID.randomUUID().toString());
+                entity.setUserId(userId);
                 entity.setCreatedAt(now);
             }
             entity.setName(name);
@@ -340,8 +365,10 @@ public class ExcelBackupService {
     }
 
     private ScopeSummary importJenkins(Sheet sheet, boolean overwrite, List<String> warnings) {
+        String userId = AuthContext.currentUserId();
         Map<String, JenkinsConnectionEntity> byName = new HashMap<>();
-        jenkinsRepo.findAll().forEach(j -> byName.put(j.getName().toLowerCase(Locale.ROOT), j));
+        (userId != null ? jenkinsRepo.findAllByUserIdOrderByNameAsc(userId) : jenkinsRepo.findAll())
+                .forEach(j -> byName.put(j.getName().toLowerCase(Locale.ROOT), j));
 
         int imported = 0, updated = 0, skipped = 0;
         String now = Instant.now().toString();
@@ -368,6 +395,7 @@ public class ExcelBackupService {
             JenkinsConnectionEntity entity = existing != null ? existing : new JenkinsConnectionEntity();
             if (existing == null) {
                 entity.setId(UUID.randomUUID().toString());
+                entity.setUserId(userId);
                 entity.setCreatedAt(now);
             }
             entity.setName(name);
@@ -386,12 +414,16 @@ public class ExcelBackupService {
     }
 
     private ScopeSummary importDeployMonitors(Sheet sheet, boolean overwrite, List<String> warnings) {
+        String userId = AuthContext.currentUserId();
         Map<String, DeployMonitorEntity> byName = new HashMap<>();
-        monitorRepo.findAll().forEach(m -> byName.put(m.getName().toLowerCase(Locale.ROOT), m));
+        (userId != null ? monitorRepo.findAllByUserIdOrderByNameAsc(userId) : monitorRepo.findAll())
+                .forEach(m -> byName.put(m.getName().toLowerCase(Locale.ROOT), m));
         Map<String, JenkinsConnectionEntity> jenkinsByName = new HashMap<>();
-        jenkinsRepo.findAll().forEach(j -> jenkinsByName.put(j.getName().toLowerCase(Locale.ROOT), j));
+        (userId != null ? jenkinsRepo.findAllByUserIdOrderByNameAsc(userId) : jenkinsRepo.findAll())
+                .forEach(j -> jenkinsByName.put(j.getName().toLowerCase(Locale.ROOT), j));
         Map<String, RemoteEnvironmentEntity> envByName = new HashMap<>();
-        environmentRepo.findAll().forEach(e -> envByName.put(e.getName().toLowerCase(Locale.ROOT), e));
+        (userId != null ? environmentRepo.findAllByUserIdOrderByNameAsc(userId) : environmentRepo.findAll())
+                .forEach(e -> envByName.put(e.getName().toLowerCase(Locale.ROOT), e));
 
         int imported = 0, updated = 0, skipped = 0;
         String now = Instant.now().toString();
@@ -418,6 +450,7 @@ public class ExcelBackupService {
             DeployMonitorEntity entity = existing != null ? existing : new DeployMonitorEntity();
             if (existing == null) {
                 entity.setId(UUID.randomUUID().toString());
+                entity.setUserId(userId);
                 entity.setCreatedAt(now);
             }
             entity.setName(name);
@@ -443,8 +476,10 @@ public class ExcelBackupService {
     }
 
     private ScopeSummary importArgoCd(Sheet sheet, boolean overwrite, List<String> warnings) {
+        String userId = AuthContext.currentUserId();
         Map<String, ArgoCdConnectionEntity> byName = new HashMap<>();
-        argoRepo.findAll().forEach(a -> byName.put(a.getName().toLowerCase(Locale.ROOT), a));
+        (userId != null ? argoRepo.findAllByUserIdOrderByNameAsc(userId) : argoRepo.findAll())
+                .forEach(a -> byName.put(a.getName().toLowerCase(Locale.ROOT), a));
 
         int imported = 0, updated = 0, skipped = 0;
         String now = Instant.now().toString();
@@ -470,6 +505,7 @@ public class ExcelBackupService {
             ArgoCdConnectionEntity entity = existing != null ? existing : new ArgoCdConnectionEntity();
             if (existing == null) {
                 entity.setId(UUID.randomUUID().toString());
+                entity.setUserId(userId);
                 entity.setCreatedAt(now);
             }
             entity.setName(name);
@@ -487,8 +523,10 @@ public class ExcelBackupService {
     }
 
     private ScopeSummary importCloudApps(Sheet sheet, boolean overwrite, List<String> warnings) {
+        String userId = AuthContext.currentUserId();
         Map<String, CloudConnectionEntity> byName = new HashMap<>();
-        cloudRepo.findAll().forEach(c -> byName.put(c.getName().toLowerCase(Locale.ROOT), c));
+        (userId != null ? cloudRepo.findAllByUserIdOrderByNameAsc(userId) : cloudRepo.findAll())
+                .forEach(c -> byName.put(c.getName().toLowerCase(Locale.ROOT), c));
 
         int imported = 0, updated = 0, skipped = 0;
         String now = Instant.now().toString();
@@ -515,6 +553,7 @@ public class ExcelBackupService {
             CloudConnectionEntity entity = existing != null ? existing : new CloudConnectionEntity();
             if (existing == null) {
                 entity.setId(UUID.randomUUID().toString());
+                entity.setUserId(userId);
                 entity.setCreatedAt(now);
             }
             entity.setName(name);

@@ -39,6 +39,11 @@ dcc:
   security:
     master-key: ${DCC_SECURITY_MASTER_KEY:}
     master-key-file: ${DCC_SECURITY_MASTER_KEY_FILE:./data/.dcc-master.key}
+  auth:
+    enabled: ${DCC_AUTH_ENABLED:true}
+    jwt-secret: ${DCC_JWT_SECRET:}
+    jwt-secret-file: ${DCC_JWT_SECRET_FILE:./data/.dcc-jwt.key}
+    token-ttl-seconds: ${DCC_AUTH_TOKEN_TTL_SECONDS:604800}
   ssh:
     connect-timeout-seconds: 10
     command-timeout-seconds: 15

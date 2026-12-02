@@ -9,5 +9,8 @@ dcc:
     enabled: false
   security:
     master-key-file: ./target/test-data/.dcc-master.key
+  auth:
+    enabled: false
+    jwt-secret-file: ./target/test-data/.dcc-jwt.key
   audit:
     enabled: true

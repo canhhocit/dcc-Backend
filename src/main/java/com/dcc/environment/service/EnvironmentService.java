@@ -1,6 +1,8 @@
 package com.dcc.environment.service;
 
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
+import com.dcc.common.exception.DccException;
 import com.dcc.common.exception.ResourceNotFoundException;
 import com.dcc.common.exception.SshOperationException;
 import com.dcc.common.exception.ValidationException;
@@ -21,6 +23,7 @@ import com.dcc.environment.ssh.SshCommandResult;
 import com.dcc.environment.ssh.SshConnectionSpec;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -77,11 +80,35 @@ public class EnvironmentService {
         return envId == null || envId.isBlank() || LOCAL_ENV_ID.equalsIgnoreCase(envId.trim());
     }
 
+    public void ensureLocalAllowed() {
+        if (!AuthContext.isAdmin()) {
+            throw new DccException(HttpStatus.FORBIDDEN, "LOCAL_ACCESS_DENIED",
+                    "Local host access is restricted to administrators. Please add your own remote server.");
+        }
+    }
+
+    private RemoteEnvironmentEntity requireOwnedEntity(String envId) {
+        String trimmedId = envId == null ? "" : envId.trim();
+        RemoteEnvironmentEntity entity = repository.findById(trimmedId)
+                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + trimmedId));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(entity.getUserId())) {
+            throw new ResourceNotFoundException("Remote environment not found: " + trimmedId);
+        }
+        return entity;
+    }
+
     @Transactional(readOnly = true)
     public List<EnvironmentDto> listEnvironments() {
         List<EnvironmentDto> result = new ArrayList<>();
-        result.add(EnvironmentDto.local());
-        for (RemoteEnvironmentEntity entity : repository.findAllByOrderByNameAsc()) {
+        if (AuthContext.isAdmin()) {
+            result.add(EnvironmentDto.local());
+        }
+        String userId = AuthContext.currentUserId();
+        List<RemoteEnvironmentEntity> entities = userId != null
+                ? repository.findAllByUserIdOrderByNameAsc(userId)
+                : repository.findAllByOrderByNameAsc();
+        for (RemoteEnvironmentEntity entity : entities) {
             result.add(toDto(entity));
         }
         return result;
@@ -92,9 +119,7 @@ public class EnvironmentService {
         if (isLocal(envId)) {
             throw new ValidationException("Expected a remote environment ID, got 'local'");
         }
-        String trimmedId = envId.trim();
-        RemoteEnvironmentEntity entity = repository.findById(trimmedId)
-                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + trimmedId));
+        RemoteEnvironmentEntity entity = requireOwnedEntity(envId);
 
         SshAuthType authType = SshAuthType.parseRemoteAuthType(entity.getAuthType());
         String decryptedSecret = cryptoService.decrypt(entity.getEncryptedSecret());
@@ -127,8 +152,7 @@ public class EnvironmentService {
             if (LOCAL_ENV_ID.equalsIgnoreCase(envId)) {
                 throw new ValidationException("Local environment does not require SSH connection testing");
             }
-            existing = repository.findById(envId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + envId));
+            existing = requireOwnedEntity(envId);
         }
 
         String host = firstNonBlank(request.host(), existing != null ? existing.getHost() : null);
@@ -217,11 +241,15 @@ public class EnvironmentService {
             throw new ValidationException("Environment request body must not be empty");
         }
 
+        String userId = AuthContext.currentUserId();
         String name = validateName(request.name());
         if (LOCAL_ENV_ID.equalsIgnoreCase(name)) {
             throw new ValidationException("Environment name 'local' is reserved");
         }
-        if (repository.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCase(userId, name)
+                : repository.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("An environment with name '" + name + "' already exists");
         }
 
@@ -241,6 +269,7 @@ public class EnvironmentService {
         String now = Instant.now().toString();
         RemoteEnvironmentEntity entity = new RemoteEnvironmentEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setType(REMOTE_TYPE_SSH_LINUX);
         entity.setHost(host.trim());
@@ -279,14 +308,17 @@ public class EnvironmentService {
         }
 
         String trimmedId = id.trim();
-        RemoteEnvironmentEntity entity = repository.findById(trimmedId)
-                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + trimmedId));
+        RemoteEnvironmentEntity entity = requireOwnedEntity(trimmedId);
+        String userId = AuthContext.currentUserId();
 
         String name = validateName(request.name());
         if (LOCAL_ENV_ID.equalsIgnoreCase(name)) {
             throw new ValidationException("Environment name 'local' is reserved");
         }
-        if (repository.existsByNameIgnoreCaseAndIdNot(name, trimmedId)) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCaseAndIdNot(userId, name, trimmedId)
+                : repository.existsByNameIgnoreCaseAndIdNot(name, trimmedId);
+        if (exists) {
             throw new ValidationException("An environment with name '" + name + "' already exists");
         }
 
@@ -370,8 +402,7 @@ public class EnvironmentService {
             throw new ValidationException("The built-in local environment cannot be deleted");
         }
         String trimmedId = id.trim();
-        RemoteEnvironmentEntity entity = repository.findById(trimmedId)
-                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + trimmedId));
+        RemoteEnvironmentEntity entity = requireOwnedEntity(trimmedId);
 
         repository.delete(entity);
         eventPublisher.publishEvent(new EnvironmentChangedEvent(trimmedId, EnvironmentChangedEvent.ChangeType.DELETED));
@@ -394,8 +425,7 @@ public class EnvironmentService {
         if (isLocal(id)) {
             throw new ValidationException("Pinned services customization applies to remote SSH servers");
         }
-        RemoteEnvironmentEntity entity = repository.findById(id.trim())
-                .orElseThrow(() -> new ResourceNotFoundException("Remote environment not found: " + id));
+        RemoteEnvironmentEntity entity = requireOwnedEntity(id.trim());
         entity.setPinnedServices(serializePinnedServices(pinnedServices));
         entity.setUpdatedAt(Instant.now().toString());
         RemoteEnvironmentEntity saved = repository.save(entity);
@@ -431,7 +461,10 @@ public class EnvironmentService {
             throw new SshOperationException("SSH_TIMEOUT", "Timed out discovering VMs on " + hostEnv.name());
         }
 
-        List<RemoteEnvironmentEntity> existingAll = repository.findAllByOrderByNameAsc();
+        String userId = AuthContext.currentUserId();
+        List<RemoteEnvironmentEntity> existingAll = userId != null
+                ? repository.findAllByUserIdOrderByNameAsc(userId)
+                : repository.findAllByOrderByNameAsc();
         return parseDiscoveredVms(res.stdout(), hostEnv.id(), existingAll);
     }
 
@@ -443,11 +476,15 @@ public class EnvironmentService {
         ResolvedRemoteEnvironment jumpEnv = resolveRemoteEnvironment(hostEnvId);
         RemoteEnvironmentEntity jumpEntity = jumpEnv.entity();
 
+        String userId = AuthContext.currentUserId();
         String name = validateName(request.name());
         if (LOCAL_ENV_ID.equalsIgnoreCase(name)) {
             throw new ValidationException("Environment name 'local' is reserved");
         }
-        if (repository.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCase(userId, name)
+                : repository.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("An environment with name '" + name + "' already exists");
         }
         String host = requireNonBlank(request.host(), "VM IP or hostname is required");
@@ -481,6 +518,7 @@ public class EnvironmentService {
         String now = Instant.now().toString();
         RemoteEnvironmentEntity entity = new RemoteEnvironmentEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setType(REMOTE_TYPE_SSH_LINUX);
         entity.setHost(host.trim());
@@ -629,6 +667,10 @@ public class EnvironmentService {
         }
         RemoteEnvironmentEntity jumpEntity = repository.findById(jumpId)
                 .orElseThrow(() -> new ValidationException("SSH jump host not found: " + jumpId));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(jumpEntity.getUserId())) {
+            throw new ValidationException("SSH jump host not found: " + jumpId);
+        }
         if (jumpEntity.getJumpEnvId() != null && !jumpEntity.getJumpEnvId().isBlank()) {
             throw new ValidationException("Multi-hop SSH jump chains are not supported; pick a direct SSH server as jump host");
         }

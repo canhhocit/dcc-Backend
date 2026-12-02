@@ -13,7 +13,10 @@ public class JenkinsConnectionEntity {
     @Column(name = "id", nullable = false)
     private String id;
 
-    @Column(name = "name", nullable = false, unique = true)
+    @Column(name = "user_id")
+    private String userId;
+
+    @Column(name = "name", nullable = false)
     private String name;
 
     @Column(name = "base_url", nullable = false)
@@ -39,6 +42,8 @@ public class JenkinsConnectionEntity {
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getBaseUrl() { return baseUrl; }

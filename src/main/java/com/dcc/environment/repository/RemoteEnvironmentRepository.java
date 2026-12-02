@@ -10,9 +10,15 @@ public interface RemoteEnvironmentRepository extends JpaRepository<RemoteEnviron
 
     List<RemoteEnvironmentEntity> findAllByOrderByNameAsc();
 
+    List<RemoteEnvironmentEntity> findAllByUserIdOrderByNameAsc(String userId);
+
     Optional<RemoteEnvironmentEntity> findByNameIgnoreCase(String name);
 
     boolean existsByNameIgnoreCase(String name);
 
     boolean existsByNameIgnoreCaseAndIdNot(String name, String id);
+
+    boolean existsByUserIdAndNameIgnoreCase(String userId, String name);
+
+    boolean existsByUserIdAndNameIgnoreCaseAndIdNot(String userId, String name, String id);
 }

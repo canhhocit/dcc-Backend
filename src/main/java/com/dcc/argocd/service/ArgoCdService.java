@@ -10,6 +10,8 @@ import com.dcc.argocd.dto.ArgoCdUpsertRequest;
 import com.dcc.argocd.entity.ArgoCdConnectionEntity;
 import com.dcc.argocd.repository.ArgoCdConnectionRepository;
 import com.dcc.audit.service.AuditService;
+import com.dcc.auth.security.AuthContext;
+import com.dcc.common.exception.DccException;
 import com.dcc.common.exception.ResourceNotFoundException;
 import com.dcc.common.exception.ValidationException;
 import com.dcc.environment.security.SecretCryptoService;
@@ -21,11 +23,14 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 @Service
 public class ArgoCdService {
 
+    private static final String AUTH_TOKEN = "TOKEN";
+    private static final String AUTH_PASSWORD = "PASSWORD";
     private static final Pattern APP_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]{1,128}$");
 
     private final ArgoCdConnectionRepository repository;
@@ -47,7 +52,11 @@ public class ArgoCdService {
 
     @Transactional(readOnly = true)
     public List<ArgoCdConnectionDto> listConnections() {
-        return repository.findAllByOrderByNameAsc().stream().map(this::toDto).toList();
+        String userId = AuthContext.currentUserId();
+        List<ArgoCdConnectionEntity> list = userId != null
+                ? repository.findAllByUserIdOrderByNameAsc(userId)
+                : repository.findAllByOrderByNameAsc();
+        return list.stream().map(this::toDto).toList();
     }
 
     @Transactional(readOnly = true)
@@ -57,17 +66,39 @@ public class ArgoCdService {
         }
         ArgoCdConnectionEntity existing = null;
         if (req.connectionId() != null && !req.connectionId().isBlank()) {
-            existing = repository.findById(req.connectionId().trim())
-                    .orElseThrow(() -> new ResourceNotFoundException("ArgoCD connection not found: " + req.connectionId()));
+            existing = requireConnection(req.connectionId());
         }
         String baseUrl = validateHttpUrl(firstNonBlank(req.baseUrl(), existing != null ? existing.getBaseUrl() : null));
+        String authType = resolveAuthType(req.authType(), existing != null ? existing.getAuthType() : AUTH_TOKEN);
+        boolean insecureTls = req.insecureTls() != null ? req.insecureTls() : (existing != null && existing.isInsecureTls());
+
+        if (AUTH_PASSWORD.equals(authType)) {
+            String username = requireNonBlank(
+                    firstNonBlank(req.username(), existing != null ? existing.getUsername() : null),
+                    "ArgoCD username is required"
+            );
+            String password = (req.password() != null && !req.password().isBlank())
+                    ? req.password()
+                    : (existing != null && existing.getEncryptedPassword() != null
+                        ? cryptoService.decrypt(existing.getEncryptedPassword())
+                        : null);
+            if (password == null || password.isBlank()) {
+                throw new ValidationException("ArgoCD password is required");
+            }
+            try {
+                String sessionToken = argoCdClient.createSession(baseUrl, username, password, insecureTls);
+                return argoCdClient.testConnection(baseUrl, sessionToken, insecureTls);
+            } catch (DccException ex) {
+                return new ArgoCdTestResultDto(false, null, 0L, ex.getMessage());
+            }
+        }
+
         String token = (req.token() != null && !req.token().isBlank())
                 ? req.token().trim()
                 : (existing != null ? cryptoService.decrypt(existing.getEncryptedToken()) : null);
         if (token == null || token.isBlank()) {
             throw new ValidationException("ArgoCD API token is required");
         }
-        boolean insecureTls = req.insecureTls() != null ? req.insecureTls() : (existing != null && existing.isInsecureTls());
         return argoCdClient.testConnection(baseUrl, token, insecureTls);
     }
 
@@ -76,22 +107,40 @@ public class ArgoCdService {
         if (req == null) {
             throw new ValidationException("ArgoCD connection request body is required");
         }
+        String userId = AuthContext.currentUserId();
         String name = requireNonBlank(req.name(), "Connection name is required");
-        if (repository.existsByNameIgnoreCase(name)) {
+        boolean exists = userId != null
+                ? repository.existsByUserIdAndNameIgnoreCase(userId, name)
+                : repository.existsByNameIgnoreCase(name);
+        if (exists) {
             throw new ValidationException("An ArgoCD connection named '" + name + "' already exists");
         }
         String baseUrl = validateHttpUrl(req.baseUrl());
-        String token = requireNonBlank(req.token(), "ArgoCD API token is required");
+        String authType = resolveAuthType(req.authType(), AUTH_TOKEN);
+        boolean insecureTls = Boolean.TRUE.equals(req.insecureTls());
 
         String now = Instant.now().toString();
         ArgoCdConnectionEntity entity = new ArgoCdConnectionEntity();
         entity.setId(UUID.randomUUID().toString());
+        entity.setUserId(userId);
         entity.setName(name);
         entity.setBaseUrl(baseUrl);
-        entity.setEncryptedToken(cryptoService.encrypt(token));
-        entity.setInsecureTls(Boolean.TRUE.equals(req.insecureTls()));
+        entity.setAuthType(authType);
+        entity.setInsecureTls(insecureTls);
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
+
+        if (AUTH_PASSWORD.equals(authType)) {
+            String username = requireNonBlank(req.username(), "ArgoCD username is required");
+            String password = requireNonBlank(req.password(), "ArgoCD password is required");
+            String sessionToken = argoCdClient.createSession(baseUrl, username, password, insecureTls);
+            entity.setUsername(username);
+            entity.setEncryptedPassword(cryptoService.encrypt(password));
+            entity.setEncryptedToken(cryptoService.encrypt(sessionToken != null ? sessionToken : ""));
+        } else {
+            String token = requireNonBlank(req.token(), "ArgoCD API token is required");
+            entity.setEncryptedToken(cryptoService.encrypt(token));
+        }
 
         ArgoCdConnectionEntity saved = repository.save(entity);
         auditService.record("ARGOCD_CREATE", "ARGOCD", saved.getId(), "SUCCESS",
@@ -108,14 +157,14 @@ public class ArgoCdService {
         return Map.of("id", entity.getId(), "deleted", true, "message", "Deleted ArgoCD connection '" + entity.getName() + "'");
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<ArgoCdApplicationDto> listApplications(String connectionId) {
         ArgoCdConnectionEntity conn = requireConnection(connectionId);
-        return argoCdClient.listApplications(
+        return executeWithAuth(conn, token -> argoCdClient.listApplications(
                 conn.getBaseUrl(),
-                cryptoService.decrypt(conn.getEncryptedToken()),
+                token,
                 conn.isInsecureTls()
-        );
+        ));
     }
 
     @Transactional
@@ -123,13 +172,13 @@ public class ArgoCdService {
         String validApp = validateAppName(appName);
         ArgoCdConnectionEntity conn = requireConnection(connectionId);
         try {
-            ArgoCdSyncResultDto res = argoCdClient.syncApplication(
+            ArgoCdSyncResultDto res = executeWithAuth(conn, token -> argoCdClient.syncApplication(
                     conn.getId(),
                     conn.getBaseUrl(),
-                    cryptoService.decrypt(conn.getEncryptedToken()),
+                    token,
                     conn.isInsecureTls(),
                     validApp
-            );
+            ));
             auditService.record("ARGOCD_APP_SYNC", "ARGOCD_APP", validApp, "SUCCESS",
                     "Synced ArgoCD application '" + validApp + "' on " + conn.getName());
             return res;
@@ -139,20 +188,69 @@ public class ArgoCdService {
         }
     }
 
+    private <T> T executeWithAuth(ArgoCdConnectionEntity conn, Function<String, T> action) {
+        String token = conn.getEncryptedToken() != null && !conn.getEncryptedToken().isBlank()
+                ? cryptoService.decrypt(conn.getEncryptedToken())
+                : "";
+        boolean isPasswordMode = AUTH_PASSWORD.equalsIgnoreCase(conn.getAuthType());
+        if (token.isBlank() && isPasswordMode) {
+            token = refreshSessionToken(conn);
+        }
+        try {
+            return action.apply(token);
+        } catch (DccException ex) {
+            if (isPasswordMode && "ARGOCD_AUTH_ERROR".equals(ex.getCode())) {
+                String refreshed = refreshSessionToken(conn);
+                return action.apply(refreshed);
+            }
+            throw ex;
+        }
+    }
+
+    private String refreshSessionToken(ArgoCdConnectionEntity conn) {
+        String username = requireNonBlank(conn.getUsername(), "ArgoCD username is missing");
+        String password = conn.getEncryptedPassword() != null && !conn.getEncryptedPassword().isBlank()
+                ? cryptoService.decrypt(conn.getEncryptedPassword())
+                : "";
+        if (password.isBlank()) {
+            throw new ValidationException("ArgoCD password is missing");
+        }
+        String newToken = argoCdClient.createSession(conn.getBaseUrl(), username, password, conn.isInsecureTls());
+        conn.setEncryptedToken(cryptoService.encrypt(newToken));
+        conn.setUpdatedAt(Instant.now().toString());
+        repository.save(conn);
+        return newToken;
+    }
+
     private ArgoCdConnectionEntity requireConnection(String id) {
         if (id == null || id.isBlank()) {
             throw new ValidationException("ArgoCD connection ID is required");
         }
-        return repository.findById(id.trim())
+        ArgoCdConnectionEntity entity = repository.findById(id.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("ArgoCD connection not found: " + id));
+        String userId = AuthContext.currentUserId();
+        if (userId != null && !userId.equals(entity.getUserId())) {
+            throw new ResourceNotFoundException("ArgoCD connection not found: " + id);
+        }
+        return entity;
     }
 
     private ArgoCdConnectionDto toDto(ArgoCdConnectionEntity e) {
+        String authType = e.getAuthType() != null && !e.getAuthType().isBlank() ? e.getAuthType() : AUTH_TOKEN;
         return new ArgoCdConnectionDto(
-                e.getId(), e.getName(), e.getBaseUrl(), e.isInsecureTls(),
+                e.getId(), e.getName(), e.getBaseUrl(), authType, e.getUsername(), e.isInsecureTls(),
                 e.getEncryptedToken() != null && !e.getEncryptedToken().isBlank(),
+                e.getEncryptedPassword() != null && !e.getEncryptedPassword().isBlank(),
                 e.getCreatedAt(), e.getUpdatedAt()
         );
+    }
+
+    private static String resolveAuthType(String raw, String fallback) {
+        String val = (raw != null && !raw.isBlank()) ? raw.trim().toUpperCase() : fallback;
+        if (AUTH_TOKEN.equals(val) || AUTH_PASSWORD.equals(val)) {
+            return val;
+        }
+        throw new ValidationException("Unsupported ArgoCD auth type: " + val + " (expected TOKEN or PASSWORD)");
     }
 
     private static String validateAppName(String raw) {

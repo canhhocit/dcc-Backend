@@ -7,6 +7,9 @@ import java.util.List;
 
 public interface DeployMonitorRepository extends JpaRepository<DeployMonitorEntity, String> {
     List<DeployMonitorEntity> findAllByOrderByNameAsc();
+    List<DeployMonitorEntity> findAllByUserIdOrderByNameAsc(String userId);
     boolean existsByNameIgnoreCase(String name);
     boolean existsByNameIgnoreCaseAndIdNot(String name, String id);
+    boolean existsByUserIdAndNameIgnoreCase(String userId, String name);
+    boolean existsByUserIdAndNameIgnoreCaseAndIdNot(String userId, String name, String id);
 }

@@ -8,6 +8,7 @@ import com.dcc.argocd.dto.ArgoCdUpsertRequest;
 import com.dcc.argocd.entity.ArgoCdConnectionEntity;
 import com.dcc.argocd.repository.ArgoCdConnectionRepository;
 import com.dcc.audit.service.AuditService;
+import com.dcc.common.exception.DccException;
 import com.dcc.common.exception.ValidationException;
 import com.dcc.environment.security.SecretCryptoService;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -55,9 +57,10 @@ class ArgoCdServiceTest {
         when(repository.save(any(ArgoCdConnectionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ArgoCdConnectionDto dto = argoCdService.createConnection(new ArgoCdUpsertRequest(
-                "Dev ArgoCD", "https://argocd.example.com", "argocd-jwt-token", true
+                "Dev ArgoCD", "https://argocd.example.com", "TOKEN", "argocd-jwt-token", null, null, true
         ));
         assertTrue(dto.hasToken());
+        assertEquals("TOKEN", dto.authType());
         assertEquals("Dev ArgoCD", dto.name());
 
         ArgoCdConnectionEntity saved = new ArgoCdConnectionEntity();
@@ -86,5 +89,41 @@ class ArgoCdServiceTest {
         verify(auditService).record(eq("ARGOCD_APP_SYNC"), eq("ARGOCD_APP"), eq("manage-wifi-be"), eq("SUCCESS"), anyString());
 
         assertThrows(ValidationException.class, () -> argoCdService.syncApplication(dto.id(), "../bad-app"));
+    }
+
+    @Test
+    void supportsPasswordAuthAndAutoRefreshesExpiredSession() {
+        when(repository.existsByNameIgnoreCase("Prod ArgoCD")).thenReturn(false);
+        when(repository.save(any(ArgoCdConnectionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(argoCdClient.createSession("https://argocd.example.com", "admin", "secret-pass", true))
+                .thenReturn("initial-session-jwt", "refreshed-session-jwt");
+
+        ArgoCdConnectionDto dto = argoCdService.createConnection(new ArgoCdUpsertRequest(
+                "Prod ArgoCD", "https://argocd.example.com", "PASSWORD", null, "admin", "secret-pass", true
+        ));
+        assertEquals("PASSWORD", dto.authType());
+        assertEquals("admin", dto.username());
+        assertTrue(dto.hasPassword());
+
+        ArgoCdConnectionEntity saved = new ArgoCdConnectionEntity();
+        saved.setId(dto.id());
+        saved.setName("Prod ArgoCD");
+        saved.setBaseUrl("https://argocd.example.com");
+        saved.setAuthType("PASSWORD");
+        saved.setUsername("admin");
+        saved.setEncryptedPassword(cryptoService.encrypt("secret-pass"));
+        saved.setEncryptedToken(cryptoService.encrypt("initial-session-jwt"));
+        saved.setInsecureTls(true);
+
+        when(repository.findById(dto.id())).thenReturn(Optional.of(saved));
+        when(argoCdClient.listApplications("https://argocd.example.com", "initial-session-jwt", true))
+                .thenThrow(new DccException(HttpStatus.BAD_GATEWAY, "ARGOCD_AUTH_ERROR", "Expired"));
+        when(argoCdClient.listApplications("https://argocd.example.com", "refreshed-session-jwt", true))
+                .thenReturn(List.of());
+
+        List<ArgoCdApplicationDto> apps = argoCdService.listApplications(dto.id());
+        assertTrue(apps.isEmpty());
+        verify(argoCdClient, org.mockito.Mockito.times(2))
+                .createSession("https://argocd.example.com", "admin", "secret-pass", true);
     }
 }
