@@ -10,8 +10,11 @@ import com.dcc.environment.dto.EnvironmentUpsertRequest;
 import com.dcc.environment.dto.ImportDiscoveredVmRequest;
 import com.dcc.environment.dto.VmTelemetryDto;
 import com.dcc.environment.service.EnvironmentService;
+import com.dcc.environment.service.RootServerHealthMonitorService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,9 +31,14 @@ import java.util.List;
 public class EnvironmentController {
 
     private final EnvironmentService environmentService;
+    private final RootServerHealthMonitorService rootServerHealthMonitorService;
 
-    public EnvironmentController(EnvironmentService environmentService) {
+    public EnvironmentController(
+            EnvironmentService environmentService,
+            RootServerHealthMonitorService rootServerHealthMonitorService
+    ) {
         this.environmentService = environmentService;
+        this.rootServerHealthMonitorService = rootServerHealthMonitorService;
     }
 
     @GetMapping
@@ -86,5 +94,10 @@ public class EnvironmentController {
     @GetMapping("/{id}/vm-telemetry")
     public ApiResponse<List<VmTelemetryDto>> getVmTelemetry(@PathVariable("id") String id) {
         return ApiResponse.ok(environmentService.getVmTelemetry(id));
+    }
+
+    @GetMapping(path = "/status-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamRootServerStatus() {
+        return rootServerHealthMonitorService.subscribe();
     }
 }

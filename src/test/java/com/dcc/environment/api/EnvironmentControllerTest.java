@@ -7,6 +7,7 @@ import com.dcc.environment.dto.EnvironmentTestRequest;
 import com.dcc.environment.dto.EnvironmentTestResultDto;
 import com.dcc.environment.dto.EnvironmentUpsertRequest;
 import com.dcc.environment.service.EnvironmentService;
+import com.dcc.environment.service.RootServerHealthMonitorService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +39,9 @@ class EnvironmentControllerTest {
 
     @MockBean
     private EnvironmentService environmentService;
+
+    @MockBean
+    private RootServerHealthMonitorService rootServerHealthMonitorService;
 
     @Test
     void listsEnvironments() throws Exception {
