@@ -43,14 +43,18 @@ pipeline {
 
         stage('Deploy to DC (.246)') {
             steps {
-                sshagent(credentials: ["${SSH_CRED_ID}"]) {
+                withCredentials([sshUserPrivateKey(
+                    credentialsId: "${SSH_CRED_ID}",
+                    keyFileVariable: 'SSH_KEY',
+                    usernameVariable: 'SSH_USER'
+                )]) {
                     sh '''
                         set -e
-                        SSH_OPTS="-p ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
-                        SCP_OPTS="-P ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
+                        SSH_OPTS="-i ${SSH_KEY} -p ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
+                        SCP_OPTS="-i ${SSH_KEY} -P ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
 
-                        scp ${SCP_OPTS} target/dcc-backend-0.1.0.jar ${DEPLOY_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/dcc-backend.jar.new
-                        ssh ${SSH_OPTS} ${DEPLOY_USER}@${DEPLOY_HOST} "
+                        scp ${SCP_OPTS} target/dcc-backend-0.1.0.jar ${SSH_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/dcc-backend.jar.new
+                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "
                             mv ${REMOTE_DIR}/dcc-backend.jar.new ${REMOTE_DIR}/dcc-backend.jar &&
                             sudo systemctl restart ${SERVICE_NAME} &&
                             sleep 5 &&
