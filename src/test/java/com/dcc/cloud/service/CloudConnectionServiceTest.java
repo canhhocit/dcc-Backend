@@ -4,6 +4,7 @@ import com.dcc.audit.service.AuditService;
 import com.dcc.cloud.client.CloudProviderClient;
 import com.dcc.cloud.dto.CloudConnectionDto;
 import com.dcc.cloud.dto.CloudConnectionUpsertRequest;
+import com.dcc.cloud.dto.CloudResourceDto;
 import com.dcc.cloud.entity.CloudConnectionEntity;
 import com.dcc.cloud.repository.CloudConnectionRepository;
 import com.dcc.common.exception.ValidationException;
@@ -16,6 +17,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.same;
 
 @ExtendWith(MockitoExtension.class)
 class CloudConnectionServiceTest {
@@ -98,5 +101,41 @@ class CloudConnectionServiceTest {
         verify(repository).save(captor.capture());
         assertNotEquals("neon-secret-token", captor.getValue().getApiTokenEncrypted());
         assertEquals("neon-secret-token", cryptoService.decrypt(captor.getValue().getApiTokenEncrypted()));
+    }
+
+    @Test
+    void keepsOtherConnectionsAvailableWhenOneProviderFails() {
+        CloudConnectionEntity healthy = connection("healthy", "Healthy", "healthy-token");
+        CloudConnectionEntity broken = connection("broken", "Broken", "broken-token");
+        when(repository.findAllByOrderByNameAsc()).thenReturn(List.of(healthy, broken));
+        when(providerClient.listResources(same(healthy), eq("healthy-token")))
+                .thenReturn(List.of(new CloudResourceDto(
+                        "resource-1", "healthy", "Healthy", "VERCEL", "FE", "Site",
+                        "READY", "https://site.example.com", null, null, null, null, null, true
+                )));
+        when(providerClient.listResources(same(broken), eq("broken-token")))
+                .thenThrow(new IllegalStateException("provider unavailable"));
+
+        List<CloudResourceDto> resources = service.listResources(null, null);
+
+        assertEquals(2, resources.size());
+        assertTrue(resources.stream().anyMatch(resource -> "READY".equals(resource.status())));
+        CloudResourceDto failed = resources.stream()
+                .filter(resource -> "OFFLINE".equals(resource.status()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("broken", failed.connectionId());
+        assertTrue(failed.details().contains("provider unavailable"));
+    }
+
+    private CloudConnectionEntity connection(String id, String name, String token) {
+        CloudConnectionEntity entity = new CloudConnectionEntity();
+        entity.setId(id);
+        entity.setName(name);
+        entity.setProvider("VERCEL");
+        entity.setLayer("FE");
+        entity.setBaseUrl("https://api.vercel.com");
+        entity.setApiTokenEncrypted(cryptoService.encrypt(token));
+        return entity;
     }
 }

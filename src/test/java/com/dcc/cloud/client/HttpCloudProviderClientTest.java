@@ -45,16 +45,33 @@ class HttpCloudProviderClientTest {
     }
 
     @Test
+    void fallsBackToLatestVercelDeploymentWhenProjectHasNoProductionDeployment() {
+        when(transport.get("https://api.vercel.com/v9/projects?limit=100", "token"))
+                .thenReturn(ok("{\"projects\":[{\"id\":\"prj_preview\",\"name\":\"preview-site\"}]}"));
+        when(transport.get("https://api.vercel.com/v6/deployments?limit=5&target=production&projectId=prj_preview", "token"))
+                .thenReturn(ok("{\"deployments\":[]}"));
+        when(transport.get("https://api.vercel.com/v6/deployments?limit=1&projectId=prj_preview", "token"))
+                .thenReturn(ok("{\"deployments\":[{\"uid\":\"dpl_preview\",\"readyState\":\"BUILDING\",\"url\":\"preview-site-git-feature.vercel.app\",\"createdAt\":1730000000000}]}"));
+
+        List<CloudResourceDto> resources = client.listResources(
+                connection("VERCEL", "FE", "https://api.vercel.com"), "token");
+
+        assertEquals("BUILDING", resources.get(0).status());
+        assertEquals("https://preview-site-git-feature.vercel.app", resources.get(0).url());
+        assertTrue(resources.get(0).redeployable());
+    }
+
+    @Test
     void mapsRenderServiceAndLatestDeploy() {
         when(transport.get("https://api.render.com/v1/services?limit=100", "token"))
-                .thenReturn(ok("[{\"service\":{\"id\":\"srv_1\",\"name\":\"api\",\"slug\":\"api-prod\"}}]"));
+                .thenReturn(ok("[{\"service\":{\"id\":\"srv_1\",\"name\":\"api\",\"slug\":\"api-prod\",\"serviceDetails\":{\"url\":\"https://nested-api.onrender.com\"}}}]"));
         when(transport.get("https://api.render.com/v1/services/srv_1/deploys?limit=5", "token"))
                 .thenReturn(ok("[{\"deploy\":{\"id\":\"dep_1\",\"status\":\"live\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"commit\":{\"branch\":\"main\",\"id\":\"abc\"}}}]"));
 
         List<CloudResourceDto> resources = client.listResources(connection("RENDER", "BE", "https://api.render.com"), "token");
 
         assertEquals("LIVE", resources.get(0).status());
-        assertEquals("https://api-prod.onrender.com", resources.get(0).url());
+        assertEquals("https://nested-api.onrender.com", resources.get(0).url());
         assertEquals("main", resources.get(0).branch());
     }
 

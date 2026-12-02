@@ -6,6 +6,8 @@ import com.dcc.cloud.entity.CloudConnectionEntity;
 import com.dcc.common.exception.DccException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -15,16 +17,37 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.Callable;
+import java.util.function.Function;
 
 @Component
 public class HttpCloudProviderClient implements CloudProviderClient {
 
+    private static final long RESOURCE_TIMEOUT_SECONDS = 15;
     private final CloudHttpTransport transport;
     private final ObjectMapper objectMapper;
+    private final ExecutorService resourceExecutor;
 
-    public HttpCloudProviderClient(CloudHttpTransport transport, ObjectMapper objectMapper) {
+    @Autowired
+    public HttpCloudProviderClient(
+            CloudHttpTransport transport,
+            ObjectMapper objectMapper,
+            @Qualifier("cloudResourceExecutor") ExecutorService resourceExecutor
+    ) {
         this.transport = transport;
         this.objectMapper = objectMapper;
+        this.resourceExecutor = resourceExecutor;
+    }
+
+    public HttpCloudProviderClient(CloudHttpTransport transport, ObjectMapper objectMapper) {
+        this(transport, objectMapper, ForkJoinPool.commonPool());
     }
 
     @Override
@@ -108,95 +131,74 @@ public class HttpCloudProviderClient implements CloudProviderClient {
         JsonNode projectResponse = getJson(connection.getBaseUrl() + "/v9/projects?limit=100"
                 + teamQuery(connection.getProjectRef()), token);
         JsonNode projects = arrayOrField(projectResponse, "projects");
-        List<CloudResourceDto> result = new ArrayList<>();
+        List<CompletableFuture<CloudResourceDto>> tasks = new ArrayList<>();
         for (JsonNode project : projects) {
             String id = text(project, "id", text(project, "projectId", null));
             String name = text(project, "name", "Vercel project");
-            JsonNode deployments = id == null ? objectMapper.createArrayNode()
-                    : arrayOrField(getJson(connection.getBaseUrl() + "/v6/deployments?limit=5&target=production&projectId="
-                    + queryValue(id) + teamQuery(connection.getProjectRef()), token), "deployments");
-            JsonNode latest = deployments.path(0);
-            String deploymentStatus = text(latest, "readyState", text(latest, "state", "UNKNOWN"));
-            String status = deploymentStatus.toUpperCase(Locale.ROOT);
-            String url = text(latest, "url", null);
-            if (url != null && !url.startsWith("http")) url = "https://" + url;
-            JsonNode meta = latest.path("meta");
-            result.add(new CloudResourceDto(
-                    id == null ? text(project, "name", name) : id,
-                    connection.getId(), connection.getName(), connection.getProvider(), connection.getLayer(),
-                    name, status, url, text(meta, "githubCommitRef", text(meta, "gitlabCommitRef", null)),
-                    text(meta, "githubCommitSha", text(meta, "gitlabCommitSha", null)),
-                    null, epochTime(latest, "createdAt"), null, id != null && !latest.isMissingNode() && !latest.isNull()
+            if (id == null) {
+                tasks.add(CompletableFuture.completedFuture(resource(
+                        connection, name, name, "UNKNOWN", null, null, null, null, null, null, false
+                )));
+                continue;
+            }
+            tasks.add(resourceTask(
+                    () -> vercelProjectResource(connection, token, id, name),
+                    error -> resource(connection, id, name, "OFFLINE", null, null, null,
+                            null, null, "Unable to load deployments: " + safeMessage(error), false)
             ));
         }
-        return result;
+        return awaitResources(tasks);
     }
 
     private List<CloudResourceDto> listRender(CloudConnectionEntity connection, String token) {
         JsonNode servicesResponse = getJson(connection.getBaseUrl() + "/v1/services?limit=100", token);
         JsonNode services = asArray(servicesResponse);
-        List<CloudResourceDto> result = new ArrayList<>();
+        List<CompletableFuture<CloudResourceDto>> tasks = new ArrayList<>();
         for (JsonNode entry : services) {
             JsonNode service = entry.has("service") ? entry.path("service") : entry;
             String id = text(service, "id", null);
             String name = text(service, "name", "Render service");
-            JsonNode latest = objectMapper.createObjectNode();
-            if (id != null) {
-                JsonNode deploys = asArray(getJson(connection.getBaseUrl() + "/v1/services/"
-                        + pathSegment(id) + "/deploys?limit=5", token));
-                if (deploys.size() > 0) latest = deploys.path(0).has("deploy")
-                        ? deploys.path(0).path("deploy") : deploys.path(0);
+            if (id == null) {
+                tasks.add(CompletableFuture.completedFuture(renderServiceResource(connection, service, null, name)));
+                continue;
             }
-            String status = text(latest, "status", null);
-            if (status == null) {
-                status = service.path("suspended").asBoolean(false)
-                        ? "SUSPENDED" : text(service, "status", "UNKNOWN");
-            }
-            status = status.toUpperCase(Locale.ROOT);
-            String url = text(service, "serviceDetails", null);
-            if (url == null) url = text(service, "url", null);
-            if (url == null && service.has("slug")) url = "https://" + service.path("slug").asText() + ".onrender.com";
-            result.add(new CloudResourceDto(
-                    id == null ? name : id, connection.getId(), connection.getName(), connection.getProvider(),
-                    connection.getLayer(), name, status, url, text(latest.path("commit"), "branch", null),
-                    text(latest.path("commit"), "id", null), null,
-                    text(latest, "updatedAt", text(latest, "createdAt", null)),
-                    text(latest, "status", null), id != null
+            tasks.add(resourceTask(
+                    () -> {
+                        JsonNode deploys = asArray(getJson(connection.getBaseUrl() + "/v1/services/"
+                                + pathSegment(id) + "/deploys?limit=5", token));
+                        JsonNode latest = deploys.isEmpty() ? null
+                                : deploys.path(0).has("deploy") ? deploys.path(0).path("deploy") : deploys.path(0);
+                        return renderServiceResource(connection, service, latest, name);
+                    },
+                    error -> resource(connection, id, name, "OFFLINE", null, null, null,
+                            null, null, "Unable to load deployments: " + safeMessage(error), false)
             ));
         }
-        return result;
+        return awaitResources(tasks);
     }
 
     private List<CloudResourceDto> listNeon(CloudConnectionEntity connection, String token) {
         JsonNode response = getJson(connection.getBaseUrl() + "/api/v2/projects", token);
         JsonNode projects = arrayOrField(response, "projects");
-        List<CloudResourceDto> result = new ArrayList<>();
+        List<CompletableFuture<CloudResourceDto>> tasks = new ArrayList<>();
         for (JsonNode project : projects) {
             String id = text(project, "id", text(project, "project_id", null));
             String name = text(project, "name", "Neon project");
-            JsonNode branches = id == null ? objectMapper.createArrayNode() : arrayOrField(
-                    getJson(connection.getBaseUrl() + "/api/v2/projects/" + pathSegment(id) + "/branches", token),
-                    "branches"
-            );
-            JsonNode endpoints = id == null ? objectMapper.createArrayNode() : arrayOrField(
-                    getJson(connection.getBaseUrl() + "/api/v2/projects/" + pathSegment(id) + "/endpoints", token),
-                    "endpoints"
-            );
-            String endpointStatus = endpoints.size() == 0 ? "IDLE" : text(endpoints.path(0), "current_state", "UNKNOWN");
-            String region = text(project.path("region_id"), "", null);
-            long storageBytes = project.path("data_storage_bytes").asLong(
-                    project.path("storage_used_bytes").asLong(-1L));
-            String storage = storageBytes < 0 ? null : formatBytes(storageBytes);
-            result.add(new CloudResourceDto(
-                    id == null ? name : id, connection.getId(), connection.getName(), connection.getProvider(),
-                    connection.getLayer(), name, endpointStatus.toUpperCase(Locale.ROOT), null,
-                    branches.size() > 0 ? text(branches.path(0), "name", null) : null,
-                    null, region, text(project, "updated_at", null),
-                    branches.size() + " branch(es), " + endpoints.size() + " compute endpoint(s)"
-                            + (storage == null ? "" : ", " + storage + " storage"), false
+            if (id == null) {
+                tasks.add(CompletableFuture.completedFuture(resource(
+                        connection, name, name, "UNKNOWN", null, null, null,
+                        text(project.path("region_id"), "", null), text(project, "updated_at", null), null, false
+                )));
+                continue;
+            }
+            tasks.add(resourceTask(
+                    () -> neonProjectResource(connection, token, project, id, name),
+                    error -> resource(connection, id, name, "OFFLINE", null, null,
+                            null, text(project.path("region_id"), "", null), null,
+                            "Unable to load project details: " + safeMessage(error), false)
             ));
         }
-        return result;
+        return awaitResources(tasks);
     }
 
     private List<CloudResourceDto> listSupabase(CloudConnectionEntity connection, String token) {
@@ -230,6 +232,141 @@ public class HttpCloudProviderClient implements CloudProviderClient {
             ));
         }
         return result;
+    }
+
+    private CloudResourceDto vercelProjectResource(
+            CloudConnectionEntity connection,
+            String token,
+            String projectId,
+            String name
+    ) {
+        String query = "projectId=" + queryValue(projectId) + teamQuery(connection.getProjectRef());
+        JsonNode deployments = arrayOrField(getJson(
+                connection.getBaseUrl() + "/v6/deployments?limit=5&target=production&" + query,
+                token
+        ), "deployments");
+        if (deployments.isEmpty()) {
+            deployments = arrayOrField(getJson(
+                    connection.getBaseUrl() + "/v6/deployments?limit=1&" + query,
+                    token
+            ), "deployments");
+        }
+        JsonNode latest = deployments.path(0);
+        String url = text(latest, "url", null);
+        if (url != null && !url.startsWith("http")) url = "https://" + url;
+        JsonNode meta = latest.path("meta");
+        String status = text(latest, "readyState", text(latest, "state", "UNKNOWN"))
+                .toUpperCase(Locale.ROOT);
+        return resource(
+                connection, projectId, name, status, url,
+                text(meta, "githubCommitRef", text(meta, "gitlabCommitRef", null)),
+                text(meta, "githubCommitSha", text(meta, "gitlabCommitSha", null)),
+                null, epochTime(latest, "createdAt"), null,
+                !latest.isMissingNode() && !latest.isNull()
+        );
+    }
+
+    private CloudResourceDto renderServiceResource(
+            CloudConnectionEntity connection,
+            JsonNode service,
+            JsonNode latest,
+            String name
+    ) {
+        String id = text(service, "id", name);
+        String status = text(latest, "status", null);
+        if (status == null) {
+            status = service.path("suspended").asBoolean(false)
+                    ? "SUSPENDED" : text(service, "status", "UNKNOWN");
+        }
+        String url = text(service.path("serviceDetails"), "url", null);
+        if (url == null) url = text(service, "url", null);
+        if (url == null && service.has("slug")) {
+            url = "https://" + service.path("slug").asText() + ".onrender.com";
+        }
+        JsonNode commit = latest == null ? null : latest.path("commit");
+        return resource(
+                connection, id, name, status.toUpperCase(Locale.ROOT), url,
+                text(commit, "branch", null), text(commit, "id", null), null,
+                text(latest, "updatedAt", text(latest, "createdAt", null)),
+                text(latest, "status", null), service.hasNonNull("id")
+        );
+    }
+
+    private CloudResourceDto neonProjectResource(
+            CloudConnectionEntity connection,
+            String token,
+            JsonNode project,
+            String projectId,
+            String name
+    ) {
+        String projectPath = connection.getBaseUrl() + "/api/v2/projects/" + pathSegment(projectId);
+        JsonNode branches = arrayOrField(getJson(projectPath + "/branches", token), "branches");
+        JsonNode endpoints = arrayOrField(getJson(projectPath + "/endpoints", token), "endpoints");
+        String status = endpoints.isEmpty() ? "IDLE"
+                : text(endpoints.path(0), "current_state", "UNKNOWN").toUpperCase(Locale.ROOT);
+        String region = text(project.path("region_id"), "", null);
+        long storageBytes = project.path("data_storage_bytes").asLong(
+                project.path("storage_used_bytes").asLong(-1L));
+        String storage = storageBytes < 0 ? null : formatBytes(storageBytes);
+        String details = branches.size() + " branch(es), " + endpoints.size() + " compute endpoint(s)"
+                + (storage == null ? "" : ", " + storage + " storage");
+        return resource(
+                connection, projectId, name, status, null,
+                branches.isEmpty() ? null : text(branches.path(0), "name", null),
+                null, region, text(project, "updated_at", null), details, false
+        );
+    }
+
+    private CompletableFuture<CloudResourceDto> resourceTask(
+            Callable<CloudResourceDto> task,
+            Function<Throwable, CloudResourceDto> onFailure
+    ) {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return task.call();
+                        } catch (Exception ex) {
+                            throw new CompletionException(ex);
+                        }
+                    }, resourceExecutor)
+                    .orTimeout(RESOURCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .handle((value, error) -> error == null ? value : onFailure.apply(unwrap(error)));
+        } catch (RejectedExecutionException ex) {
+            return CompletableFuture.completedFuture(onFailure.apply(ex));
+        }
+    }
+
+    private static List<CloudResourceDto> awaitResources(List<CompletableFuture<CloudResourceDto>> tasks) {
+        CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
+        return tasks.stream().map(CompletableFuture::join).toList();
+    }
+
+    private static CloudResourceDto resource(
+            CloudConnectionEntity connection,
+            String id,
+            String name,
+            String status,
+            String url,
+            String branch,
+            String commit,
+            String region,
+            String updatedAt,
+            String details,
+            boolean redeployable
+    ) {
+        return new CloudResourceDto(
+                id, connection.getId(), connection.getName(), connection.getProvider(), connection.getLayer(),
+                name, status, url, branch, commit, region, updatedAt, details, redeployable
+        );
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        Throwable cause = error;
+        while ((cause instanceof CompletionException || cause instanceof java.util.concurrent.ExecutionException)
+                && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     private JsonNode getJson(String url, String token) {
@@ -312,6 +449,7 @@ public class HttpCloudProviderClient implements CloudProviderClient {
     }
 
     private static String safeMessage(Throwable ex) {
+        if (ex instanceof TimeoutException) return "Cloud provider request timed out";
         String message = ex.getMessage();
         return message == null || message.isBlank() ? "Request failed" : message;
     }

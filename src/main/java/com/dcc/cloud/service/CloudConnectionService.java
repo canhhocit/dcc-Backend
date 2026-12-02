@@ -13,20 +13,31 @@ import com.dcc.cloud.repository.CloudConnectionRepository;
 import com.dcc.common.exception.ResourceNotFoundException;
 import com.dcc.common.exception.ValidationException;
 import com.dcc.environment.security.SecretCryptoService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URI;
 import java.net.InetAddress;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class CloudConnectionService {
 
+    private static final long CONNECTION_TIMEOUT_SECONDS = 20;
     private static final Map<String, String> DEFAULT_BASE_URLS = Map.of(
             "VERCEL", "https://api.vercel.com",
             "RENDER", "https://api.render.com",
@@ -44,6 +55,22 @@ public class CloudConnectionService {
     private final SecretCryptoService cryptoService;
     private final CloudProviderClient providerClient;
     private final AuditService auditService;
+    private final ExecutorService connectionExecutor;
+
+    @Autowired
+    public CloudConnectionService(
+            CloudConnectionRepository repository,
+            SecretCryptoService cryptoService,
+            CloudProviderClient providerClient,
+            AuditService auditService,
+            @Qualifier("cloudConnectionExecutor") ExecutorService connectionExecutor
+    ) {
+        this.repository = repository;
+        this.cryptoService = cryptoService;
+        this.providerClient = providerClient;
+        this.auditService = auditService;
+        this.connectionExecutor = connectionExecutor;
+    }
 
     public CloudConnectionService(
             CloudConnectionRepository repository,
@@ -51,10 +78,7 @@ public class CloudConnectionService {
             CloudProviderClient providerClient,
             AuditService auditService
     ) {
-        this.repository = repository;
-        this.cryptoService = cryptoService;
-        this.providerClient = providerClient;
-        this.auditService = auditService;
+        this(repository, cryptoService, providerClient, auditService, ForkJoinPool.commonPool());
     }
 
     @Transactional(readOnly = true)
@@ -160,19 +184,24 @@ public class CloudConnectionService {
     @Transactional(readOnly = true)
     public List<CloudResourceDto> listResources(String layer, String provider) {
         List<CloudConnectionEntity> connections = filterConnections(layer, provider);
-        return connections.stream().flatMap(connection -> {
+        List<CompletableFuture<List<CloudResourceDto>>> tasks = new ArrayList<>(connections.size());
+        for (CloudConnectionEntity connection : connections) {
             try {
-                return providerClient.listResources(connection,
-                        cryptoService.decrypt(connection.getApiTokenEncrypted())).stream();
-            } catch (RuntimeException ex) {
-                return java.util.stream.Stream.of(new CloudResourceDto(
-                        connection.getId() + "-unavailable", connection.getId(), connection.getName(),
-                        connection.getProvider(), connection.getLayer(), connection.getName(),
-                        "OFFLINE", null, null, null, null, null,
-                        "Unable to load resources: " + safeMessage(ex), false
-                ));
+                tasks.add(CompletableFuture.supplyAsync(
+                                () -> providerClient.listResources(
+                                        connection,
+                                        cryptoService.decrypt(connection.getApiTokenEncrypted())
+                                ),
+                                connectionExecutor
+                        )
+                        .orTimeout(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .exceptionally(error -> List.of(unavailableConnection(connection, unwrap(error)))));
+            } catch (RejectedExecutionException ex) {
+                tasks.add(CompletableFuture.completedFuture(List.of(unavailableConnection(connection, ex))));
             }
-        }).toList();
+        }
+        CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
+        return tasks.stream().flatMap(task -> task.join().stream()).toList();
     }
 
     @Transactional
@@ -315,7 +344,26 @@ public class CloudConnectionService {
     }
 
     private static String safeMessage(Throwable ex) {
+        if (ex instanceof TimeoutException) return "Cloud provider request timed out";
         String message = ex.getMessage();
         return message == null || message.isBlank() ? "Provider request failed" : message;
+    }
+
+    private static CloudResourceDto unavailableConnection(CloudConnectionEntity connection, Throwable error) {
+        return new CloudResourceDto(
+                connection.getId() + "-unavailable", connection.getId(), connection.getName(),
+                connection.getProvider(), connection.getLayer(), connection.getName(),
+                "OFFLINE", null, null, null, null, null,
+                "Unable to load resources: " + safeMessage(error), false
+        );
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        Throwable cause = error;
+        while ((cause instanceof CompletionException || cause instanceof java.util.concurrent.ExecutionException)
+                && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 }
