@@ -1,0 +1,19 @@
+[Unit]
+Description=DevOps Control Center Backend
+After=network.target
+
+[Service]
+Type=simple
+User=amz
+WorkingDirectory=/opt/dcc
+Environment="DCC_PORT=8085"
+Environment="DCC_AUDIT_ENABLED=false"
+Environment="DCC_CORS_ALLOWED_ORIGINS=https://devops-control-center-helix.duckdns.org,http://devops-control-center-helix.duckdns.org"
+ExecStart=/usr/bin/java -Xms256m -Xmx768m -jar /opt/dcc/dcc-backend.jar
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
