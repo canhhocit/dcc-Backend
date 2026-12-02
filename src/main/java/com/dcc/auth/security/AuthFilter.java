@@ -98,6 +98,9 @@ public class AuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean isLocalHostRestricted(String path, String envId) {
+        if ("/api/v1/system/health".equals(path) || "/api/system/health".equals(path)) {
+            return false;
+        }
         boolean targetsLocal = envId == null || envId.isBlank() || "local".equalsIgnoreCase(envId.trim());
         if (!targetsLocal) {
             return false;
