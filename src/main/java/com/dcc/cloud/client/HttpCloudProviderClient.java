@@ -88,7 +88,7 @@ public class HttpCloudProviderClient implements CloudProviderClient {
             CloudHttpTransport.HttpResult response = transport.postJson(
                     connection.getBaseUrl() + "/v1/services/" + pathSegment(resourceId) + "/deploys",
                     token,
-                    "{}"
+                    "{\"clearCache\":\"do_not_clear\"}"
             );
             requireSuccessful(response, "Render rejected the deploy request");
             return "Render deploy triggered";
@@ -381,9 +381,24 @@ public class HttpCloudProviderClient implements CloudProviderClient {
 
     private void requireSuccessful(CloudHttpTransport.HttpResult response, String message) {
         if (!isSuccessful(response.statusCode())) {
-            throw new DccException(HttpStatus.BAD_GATEWAY, "CLOUD_PROVIDER_ERROR",
-                    message + " (HTTP " + response.statusCode() + ")");
+            String detail = extractErrorDetail(response.body());
+            String suffix = detail == null ? " (HTTP " + response.statusCode() + ")"
+                    : " (HTTP " + response.statusCode() + ": " + detail + ")";
+            throw new DccException(HttpStatus.BAD_GATEWAY, "CLOUD_PROVIDER_ERROR", message + suffix);
         }
+    }
+
+    private String extractErrorDetail(String body) {
+        if (body == null || body.isBlank()) return null;
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            String msg = text(root, "message", text(root.path("error"), "message", null));
+            if (msg != null) return msg.length() > 200 ? msg.substring(0, 200) + "..." : msg;
+        } catch (Exception ignored) {
+            // fall through to plain text snippet
+        }
+        String trimmed = body.trim().replaceAll("\\s+", " ");
+        return trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed;
     }
 
     private static boolean isSupabaseManagement(String baseUrl) {

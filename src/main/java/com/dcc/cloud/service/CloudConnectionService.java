@@ -167,7 +167,6 @@ public class CloudConnectionService {
         return Map.of("id", entity.getId(), "deleted", true);
     }
 
-    @Transactional(readOnly = true)
     public CloudConnectionTestResultDto testConnection(CloudConnectionTestRequest request) {
         if (request == null) throw new ValidationException("Cloud connection test body is required");
         CloudConnectionEntity existing = request.connectionId() == null || request.connectionId().isBlank()
@@ -181,7 +180,6 @@ public class CloudConnectionService {
         return providerClient.test(provider, baseUrl, projectRef, token);
     }
 
-    @Transactional(readOnly = true)
     public List<CloudResourceDto> listResources(String layer, String provider) {
         List<CloudConnectionEntity> connections = filterConnections(layer, provider);
         List<CompletableFuture<List<CloudResourceDto>>> tasks = new ArrayList<>(connections.size());
@@ -204,7 +202,6 @@ public class CloudConnectionService {
         return tasks.stream().flatMap(task -> task.join().stream()).toList();
     }
 
-    @Transactional
     public CloudActionResultDto redeploy(String connectionId, String resourceId) {
         CloudConnectionEntity connection = requireConnection(connectionId);
         if (!"VERCEL".equals(connection.getProvider()) && !"RENDER".equals(connection.getProvider())) {
@@ -217,7 +214,6 @@ public class CloudConnectionService {
         return new CloudActionResultDto(connectionId, resourceId, true, message);
     }
 
-    @Transactional(readOnly = true)
     public CloudConnectionTestResultDto healthCheck(String connectionId) {
         CloudConnectionEntity connection = requireConnection(connectionId);
         if (connection.getHealthCheckUrl() == null || connection.getHealthCheckUrl().isBlank()) {
