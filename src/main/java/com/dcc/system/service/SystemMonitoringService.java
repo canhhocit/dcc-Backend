@@ -1,5 +1,6 @@
 package com.dcc.system.service;
 
+import com.dcc.analytics.service.PortalAnalyticsService;
 import com.dcc.settings.dto.AppSettingsDto;
 import com.dcc.settings.event.SettingsUpdatedEvent;
 import com.dcc.settings.service.SettingsService;
@@ -48,6 +49,9 @@ public class SystemMonitoringService {
     private final Object scheduleLock = new Object();
     private ScheduledFuture<?> samplerTask;
     private int currentIntervalSeconds;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PortalAnalyticsService portalAnalyticsService;
 
     public SystemMonitoringService(
             SystemMetricsProvider metricsProvider,
@@ -158,6 +162,9 @@ public class SystemMonitoringService {
 
     public SystemMetricsSnapshot sampleNow() {
         SystemMetricsSnapshot snapshot = metricsProvider.captureSnapshot();
+        if (portalAnalyticsService != null) {
+            snapshot = snapshot.withInteractionsLastMinute(portalAnalyticsService.countRecentInteractions(60));
+        }
         ringBuffer.push(snapshot);
         return snapshot;
     }

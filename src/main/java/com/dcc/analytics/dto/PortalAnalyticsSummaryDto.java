@@ -11,6 +11,7 @@ public record PortalAnalyticsSummaryDto(
         List<String> apps,
         List<CountItem> topEvents,
         List<CountItem> topPages,
+        List<CountItem> topApis,
         List<TimelineBucket> timeline,
         List<RecentPortalEvent> recentEvents
 ) {

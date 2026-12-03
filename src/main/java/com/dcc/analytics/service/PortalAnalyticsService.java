@@ -94,6 +94,7 @@ public class PortalAnalyticsService {
         Set<String> uniqueSessions = new HashSet<>();
         Map<String, Long> eventCounts = new HashMap<>();
         Map<String, Long> pageCounts = new HashMap<>();
+        Map<String, Long> apiCounts = new HashMap<>();
         Map<Instant, BucketAcc> minuteBuckets = new LinkedHashMap<>();
 
         int bucketCount = Math.min(windowMinutes, 30);
@@ -134,6 +135,12 @@ public class PortalAnalyticsService {
 
             eventCounts.merge(e.event(), 1L, Long::sum);
             pageCounts.merge(e.page(), 1L, Long::sum);
+            if ("api_call".equalsIgnoreCase(e.event())
+                    || e.label().contains("/api")
+                    || e.page().contains("/api")) {
+                String apiName = !e.label().isEmpty() ? e.label() : e.page();
+                apiCounts.merge(apiName, 1L, Long::sum);
+            }
 
             Instant bucket = e.timestamp().truncatedTo(ChronoUnit.MINUTES);
             BucketAcc acc = minuteBuckets.get(bucket);
@@ -162,6 +169,7 @@ public class PortalAnalyticsService {
 
         List<CountItem> topEvents = toSortedCounts(eventCounts, 10);
         List<CountItem> topPages = toSortedCounts(pageCounts, 10);
+        List<CountItem> topApis = toSortedCounts(apiCounts, 10);
         List<TimelineBucket> timeline = minuteBuckets.entrySet().stream()
                 .map(entry -> {
                     BucketAcc acc = entry.getValue();
@@ -188,9 +196,23 @@ public class PortalAnalyticsService {
                 new ArrayList<>(allApps),
                 topEvents,
                 topPages,
+                topApis,
                 timeline,
                 recent
         );
+    }
+
+    public long countRecentInteractions(int seconds) {
+        Instant cutoff = Instant.now().minusSeconds(Math.max(1, seconds));
+        synchronized (lock) {
+            long count = 0;
+            for (StoredEvent e : events) {
+                if (!e.timestamp().isBefore(cutoff)) {
+                    count++;
+                }
+            }
+            return count;
+        }
     }
 
     public void clear() {

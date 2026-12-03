@@ -1,5 +1,6 @@
 package com.dcc.environment.metrics;
 
+import com.dcc.analytics.service.PortalAnalyticsService;
 import com.dcc.common.exception.SshOperationException;
 import com.dcc.environment.event.EnvironmentChangedEvent;
 import com.dcc.environment.service.EnvironmentService;
@@ -60,6 +61,9 @@ public class SshLinuxSystemMetricsProvider {
     private final Object streamLock = new Object();
 
     private final ScheduledExecutorService scheduler;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PortalAnalyticsService portalAnalyticsService;
 
     public SshLinuxSystemMetricsProvider(
             EnvironmentService environmentService,
@@ -242,6 +246,9 @@ public class SshLinuxSystemMetricsProvider {
             throw new SshOperationException("SSH_TIMEOUT", "Timed out collecting metrics from remote server '" + env.name() + "'");
         }
         SystemMetricsSnapshot snapshot = parser.parseMetricsSnapshot(result.stdout());
+        if (portalAnalyticsService != null) {
+            snapshot = snapshot.withInteractionsLastMinute(portalAnalyticsService.countRecentInteractions(60));
+        }
         getOrCreateBuffer(env.id()).push(snapshot);
         return snapshot;
     }
