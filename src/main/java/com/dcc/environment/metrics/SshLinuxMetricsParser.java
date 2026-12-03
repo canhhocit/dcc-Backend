@@ -37,7 +37,9 @@ public class SshLinuxMetricsParser {
             "echo '===STAT2==='; head -n 1 /proc/stat 2>/dev/null || true; " +
             "echo '===NET2==='; cat /proc/net/dev 2>/dev/null || true; " +
             "echo '===MEMINFO==='; cat /proc/meminfo 2>/dev/null || true; " +
-            "echo '===DF==='; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -B1 -P 2>/dev/null || true";
+            "echo '===DF==='; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -B1 -P 2>/dev/null || true; " +
+            "echo '===LOADAVG==='; cat /proc/loadavg 2>/dev/null || true; " +
+            "echo '===CONN==='; (ss -tanH state established 2>/dev/null | wc -l) || awk 'NR>1 && $4==\"01\"{c++} END{print c+0}' /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo 0";
 
     public HostInfoDto parseHostInfo(String output) {
         Map<String, String> sections = splitSections(output);
@@ -95,6 +97,9 @@ public class SshLinuxMetricsParser {
                 ? round2((net2.txBytes() - net1.txBytes()) / window)
                 : 0.0;
 
+        double loadAvg1m = parseLoadAvg1m(sections.get("LOADAVG"));
+        int activeConnections = parseActiveConnections(sections.get("CONN"));
+
         return new SystemMetricsSnapshot(
                 timestamp != null ? timestamp : Instant.now(),
                 cpuUsagePercent,
@@ -106,7 +111,9 @@ public class SshLinuxMetricsParser {
                 diskUsagePercent,
                 rxPerSec,
                 txPerSec,
-                disks
+                disks,
+                activeConnections,
+                loadAvg1m
         );
     }
 
@@ -370,6 +377,33 @@ public class SshLinuxMetricsParser {
 
     private static double round2(double value) {
         return Math.round(value * 100.0) / 100.0;
+    }
+
+    static double parseLoadAvg1m(String body) {
+        if (body == null || body.isBlank()) {
+            return 0.0;
+        }
+        String[] parts = body.trim().split("\\s+");
+        if (parts.length == 0) {
+            return 0.0;
+        }
+        try {
+            return round2(Math.max(0.0, Double.parseDouble(parts[0])));
+        } catch (NumberFormatException ex) {
+            return 0.0;
+        }
+    }
+
+    static int parseActiveConnections(String body) {
+        if (body == null || body.isBlank()) {
+            return 0;
+        }
+        String first = firstLineOrDefault(body, "0").trim();
+        try {
+            return Math.max(0, Integer.parseInt(first));
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
     }
 
     record CpuInfoParsed(String model, int physicalCores, int logicalCores) {

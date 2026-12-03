@@ -96,6 +96,18 @@ public class OshiSystemMetricsProvider implements SystemMetricsProvider {
         double diskPercent = calculatePercent(diskUsed, diskTotal);
 
         double[] netRates = sampleNetworkRates();
+        double[] loadAverages = hardware.getProcessor().getSystemLoadAverage(1);
+        double loadAvg1m = (loadAverages != null && loadAverages.length > 0 && loadAverages[0] >= 0.0)
+                ? Math.round(loadAverages[0] * 100.0) / 100.0
+                : 0.0;
+        int activeConnections = 0;
+        try {
+            activeConnections = (int) operatingSystem.getInternetProtocolStats().getConnections().stream()
+                    .filter(conn -> "ESTABLISHED".equalsIgnoreCase(String.valueOf(conn.getState())))
+                    .count();
+        } catch (RuntimeException ignored) {
+            activeConnections = 0;
+        }
 
         return new SystemMetricsSnapshot(
                 Instant.now(),
@@ -108,7 +120,9 @@ public class OshiSystemMetricsProvider implements SystemMetricsProvider {
                 diskPercent,
                 netRates[0],
                 netRates[1],
-                disks
+                disks,
+                activeConnections,
+                loadAvg1m
         );
     }
 
