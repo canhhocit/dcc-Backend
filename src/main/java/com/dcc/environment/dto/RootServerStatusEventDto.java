@@ -8,6 +8,7 @@ public record RootServerStatusEventDto(
         String status,
         String previousStatus,
         String timestamp,
+        long latencyMs,
         String error
 ) {
 }

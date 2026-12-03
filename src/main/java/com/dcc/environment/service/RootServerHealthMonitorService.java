@@ -104,21 +104,20 @@ public class RootServerHealthMonitorService {
             return emitter;
         }
 
-        // Prime baseline immediately for this user if not yet cached
-        scheduler.execute(() -> pollUser(userKey, false));
+        // Prime baseline immediately and push initial snapshot for this user
+        scheduler.execute(() -> pollUser(userKey, true));
         return emitter;
     }
 
     void pollOnce() {
         tickCount++;
-        boolean sendHeartbeat = (tickCount % 4 == 0);
         for (String userKey : new ArrayList<>(subscribersByUser.keySet())) {
             Set<SseEmitter> emitters = subscribersByUser.get(userKey);
             if (emitters == null || emitters.isEmpty()) {
                 subscribersByUser.remove(userKey);
                 continue;
             }
-            pollUser(userKey, sendHeartbeat);
+            pollUser(userKey, true);
         }
     }
 
@@ -139,11 +138,13 @@ public class RootServerHealthMonitorService {
                 .filter(e -> e.getJumpEnvId() == null || e.getJumpEnvId().isBlank())
                 .toList();
 
+        List<RootServerStatusEventDto> snapshot = new ArrayList<>();
         List<RootServerStatusEventDto> changes = new ArrayList<>();
         for (RemoteEnvironmentEntity env : rootServers) {
             String prev = lastStatusByEnvId.get(env.getId());
             String error = null;
             String current;
+            long startNs = System.nanoTime();
             try {
                 tcpProber.probe(env.getHost(), env.getPort(), TCP_TIMEOUT_MS);
                 current = "ONLINE";
@@ -151,19 +152,24 @@ public class RootServerHealthMonitorService {
                 current = "OFFLINE";
                 error = ex.getMessage() != null ? ex.getMessage() : "Connection failed";
             }
+            long latencyMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
             lastStatusByEnvId.put(env.getId(), current);
 
+            RootServerStatusEventDto dto = new RootServerStatusEventDto(
+                    env.getId(),
+                    env.getName(),
+                    env.getHost(),
+                    env.getPort(),
+                    current,
+                    prev != null ? prev : current,
+                    Instant.now().toString(),
+                    "ONLINE".equals(current) ? latencyMs : 0L,
+                    error
+            );
+            snapshot.add(dto);
+
             if (prev != null && !prev.equals(current)) {
-                changes.add(new RootServerStatusEventDto(
-                        env.getId(),
-                        env.getName(),
-                        env.getHost(),
-                        env.getPort(),
-                        current,
-                        prev,
-                        Instant.now().toString(),
-                        error
-                ));
+                changes.add(dto);
             }
         }
 
@@ -175,8 +181,8 @@ public class RootServerHealthMonitorService {
         for (RootServerStatusEventDto event : changes) {
             sendEvent(userKey, emitters, "status-change", event);
         }
-        if (sendHeartbeat && changes.isEmpty()) {
-            sendEvent(userKey, emitters, "heartbeat", Map.of("timestamp", Instant.now().toString()));
+        if (sendHeartbeat) {
+            sendEvent(userKey, emitters, "snapshot", snapshot);
         }
     }
 
