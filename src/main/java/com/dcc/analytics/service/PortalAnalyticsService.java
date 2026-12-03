@@ -47,6 +47,13 @@ public class PortalAnalyticsService {
     ) {
     }
 
+    private static final class BucketAcc {
+        long visits;
+        long actions;
+        long total;
+        final Map<String, Long> byEvent = new HashMap<>();
+    }
+
     private final Deque<StoredEvent> events = new ArrayDeque<>(MAX_EVENTS);
     private final Object lock = new Object();
 
@@ -54,7 +61,7 @@ public class PortalAnalyticsService {
         if (request == null) {
             return;
         }
-        String app = normalize(request.app(), "default-portal");
+        String app = normalize(request.app(), "wifi-portal");
         String event = normalize(request.event(), "page_view");
         String sessionId = normalize(request.sessionId(), "anon-" + UUID.randomUUID().toString().substring(0, 8));
         String userId = trimOrEmpty(request.userId());
@@ -87,14 +94,17 @@ public class PortalAnalyticsService {
         Set<String> uniqueSessions = new HashSet<>();
         Map<String, Long> eventCounts = new HashMap<>();
         Map<String, Long> pageCounts = new HashMap<>();
-        Map<Instant, Long> minuteBuckets = new LinkedHashMap<>();
+        Map<Instant, BucketAcc> minuteBuckets = new LinkedHashMap<>();
 
-        Instant firstBucket = now.truncatedTo(ChronoUnit.MINUTES).minus(Math.min(windowMinutes, 30) - 1L, ChronoUnit.MINUTES);
-        for (int i = 0; i < Math.min(windowMinutes, 30); i++) {
-            minuteBuckets.put(firstBucket.plus(i, ChronoUnit.MINUTES), 0L);
+        int bucketCount = Math.min(windowMinutes, 30);
+        Instant firstBucket = now.truncatedTo(ChronoUnit.MINUTES).minus(bucketCount - 1L, ChronoUnit.MINUTES);
+        for (int i = 0; i < bucketCount; i++) {
+            minuteBuckets.put(firstBucket.plus(i, ChronoUnit.MINUTES), new BucketAcc());
         }
 
         long totalEvents = 0;
+        long totalVisits = 0;
+        long totalActions = 0;
         List<RecentPortalEvent> recent = new ArrayList<>();
 
         for (int i = snapshot.size() - 1; i >= 0; i--) {
@@ -109,6 +119,13 @@ public class PortalAnalyticsService {
             }
 
             totalEvents++;
+            boolean isVisit = "page_view".equalsIgnoreCase(e.event());
+            if (isVisit) {
+                totalVisits++;
+            } else {
+                totalActions++;
+            }
+
             String actorKey = e.userId().isEmpty() ? e.sessionId() : e.userId();
             uniqueSessions.add(actorKey);
             if (!e.timestamp().isBefore(activeCutoff)) {
@@ -119,8 +136,15 @@ public class PortalAnalyticsService {
             pageCounts.merge(e.page(), 1L, Long::sum);
 
             Instant bucket = e.timestamp().truncatedTo(ChronoUnit.MINUTES);
-            if (minuteBuckets.containsKey(bucket)) {
-                minuteBuckets.computeIfPresent(bucket, (k, v) -> v + 1L);
+            BucketAcc acc = minuteBuckets.get(bucket);
+            if (acc != null) {
+                acc.total++;
+                if (isVisit) {
+                    acc.visits++;
+                } else {
+                    acc.actions++;
+                }
+                acc.byEvent.merge(e.event(), 1L, Long::sum);
             }
 
             if (recent.size() < MAX_RECENT_RETURNED) {
@@ -139,12 +163,27 @@ public class PortalAnalyticsService {
         List<CountItem> topEvents = toSortedCounts(eventCounts, 10);
         List<CountItem> topPages = toSortedCounts(pageCounts, 10);
         List<TimelineBucket> timeline = minuteBuckets.entrySet().stream()
-                .map(entry -> new TimelineBucket(BUCKET_FMT.format(entry.getKey()), entry.getValue()))
+                .map(entry -> {
+                    BucketAcc acc = entry.getValue();
+                    String topAction = acc.byEvent.entrySet().stream()
+                            .max(Map.Entry.comparingByValue())
+                            .map(Map.Entry::getKey)
+                            .orElse("");
+                    return new TimelineBucket(
+                            BUCKET_FMT.format(entry.getKey()),
+                            acc.visits,
+                            acc.actions,
+                            acc.total,
+                            topAction
+                    );
+                })
                 .toList();
 
         return new PortalAnalyticsSummaryDto(
                 activeUsers5m.size(),
                 uniqueSessions.size(),
+                totalVisits,
+                totalActions,
                 totalEvents,
                 new ArrayList<>(allApps),
                 topEvents,

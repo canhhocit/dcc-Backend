@@ -20,6 +20,8 @@ class PortalAnalyticsServiceTest {
         PortalAnalyticsSummaryDto wifi = service.getSummary("wifi-portal", 60);
         assertEquals(2, wifi.activeUsers5m());
         assertEquals(2, wifi.uniqueSessions());
+        assertEquals(2, wifi.totalVisits());
+        assertEquals(1, wifi.totalActions());
         assertEquals(3, wifi.totalEvents());
         assertEquals(2, wifi.apps().size());
         assertEquals("page_view", wifi.topEvents().get(0).name());
