@@ -87,6 +87,7 @@ public class AuthFilter extends OncePerRequestFilter {
                 || "/api/auth/login".equals(path)
                 || "/api/auth/register".equals(path)
                 || "/api/v1/portal-analytics/collect".equals(path)
+                || "/api/v1/portal-analytics/collect-api".equals(path)
                 || "/api/v1/system/portal-site".equals(path);
     }
 
