@@ -2,6 +2,7 @@ package com.dcc.environment.ssh;
 
 import com.dcc.common.exception.SshOperationException;
 import com.dcc.common.exception.ValidationException;
+import jakarta.annotation.PreDestroy;
 import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
 import net.schmizz.sshj.common.Buffer;
@@ -18,7 +19,9 @@ import net.schmizz.sshj.userauth.password.PasswordUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
@@ -35,19 +38,30 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.Security;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
+/**
+ * Reuses authenticated transports for command sessions while keeping streaming SSH connections independent.
+ */
 @Component
 public class SshjClientService implements SshClientService {
 
     private static final Logger log = LoggerFactory.getLogger(SshjClientService.class);
+    private static final long DEFAULT_CONNECTION_IDLE_TIMEOUT_MILLIS = 60_000L;
+    private static final int DEFAULT_MAX_CACHED_CONNECTIONS = 32;
+    private static final int CACHED_CONNECTION_SOCKET_TIMEOUT_MILLIS = 125_000;
 
     static {
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
@@ -56,11 +70,29 @@ public class SshjClientService implements SshClientService {
     }
 
     private final int connectTimeoutMillis;
+    private final long connectionIdleTimeoutNanos;
+    private final int maxCachedConnections;
+    private final Supplier<SSHClient> sshClientFactory;
+    private final ConcurrentHashMap<SshConnectionSpec, CachedSshConnection> connectionCache = new ConcurrentHashMap<>();
 
+    @Autowired
     public SshjClientService(
             @Value("${dcc.ssh.connect-timeout-seconds:10}") int connectTimeoutSeconds
     ) {
+        this(connectTimeoutSeconds, () -> new SSHClient(new DefaultConfig()),
+                Duration.ofMillis(DEFAULT_CONNECTION_IDLE_TIMEOUT_MILLIS), DEFAULT_MAX_CACHED_CONNECTIONS);
+    }
+
+    SshjClientService(
+            int connectTimeoutSeconds,
+            Supplier<SSHClient> sshClientFactory,
+            Duration connectionIdleTimeout,
+            int maxCachedConnections
+    ) {
         this.connectTimeoutMillis = Math.max(1, connectTimeoutSeconds) * 1000;
+        this.sshClientFactory = Objects.requireNonNull(sshClientFactory);
+        this.connectionIdleTimeoutNanos = Math.max(1L, connectionIdleTimeout.toNanos());
+        this.maxCachedConnections = Math.max(1, maxCachedConnections);
     }
 
     @Override
@@ -68,63 +100,158 @@ public class SshjClientService implements SshClientService {
         long timeoutMs = Math.max(1000L, timeout != null ? timeout.toMillis() : 15_000L);
         int outputCap = Math.max(4096, maxOutputBytes);
 
-        AtomicReference<String> capturedFingerprint = new AtomicReference<>();
-        AtomicReference<String> mismatchedFingerprint = new AtomicReference<>();
-
-        try (ManagedSshConnection conn = openConnection(spec, (int) Math.min(timeoutMs + 5000L, Integer.MAX_VALUE),
-                capturedFingerprint, mismatchedFingerprint)) {
-            try (Session session = conn.targetClient.startSession();
-                 Session.Command cmd = session.exec(command)) {
-
-                AtomicBoolean truncated = new AtomicBoolean(false);
-                AtomicInteger totalBytes = new AtomicInteger(0);
-
-                ByteArrayOutputStream stdoutBuf = new ByteArrayOutputStream();
-                ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
-
-                Thread stdoutThread = startBoundedDrain(cmd.getInputStream(), stdoutBuf, outputCap, totalBytes, truncated);
-                Thread stderrThread = startBoundedDrain(cmd.getErrorStream(), stderrBuf, outputCap, totalBytes, truncated);
-
-                boolean timedOut = false;
-                try {
-                    cmd.join(timeoutMs, TimeUnit.MILLISECONDS);
-                    if (cmd.isOpen()) {
-                        timedOut = true;
-                        closeQuietly(cmd);
-                    }
-                } catch (ConnectionException ex) {
-                    if (isTimeoutCause(ex)) {
-                        timedOut = true;
-                        closeQuietly(cmd);
-                    } else {
-                        throw ex;
-                    }
-                }
-
-                joinQuietly(stdoutThread, 2000L);
-                joinQuietly(stderrThread, 2000L);
-
-                Integer exitStatus = cmd.getExitStatus();
-                int exitCode = timedOut ? -1 : (exitStatus != null ? exitStatus : 0);
-
-                return new SshCommandResult(
-                        exitCode,
-                        stdoutBuf.toString(StandardCharsets.UTF_8),
-                        stderrBuf.toString(StandardCharsets.UTF_8),
-                        timedOut,
-                        truncated.get(),
-                        capturedFingerprint.get()
-                );
-            }
+        try {
+            return executeCommand(spec, command, timeoutMs, outputCap);
         } catch (ValidationException ex) {
             throw ex;
         } catch (UserAuthException ex) {
             throw new SshOperationException("SSH_AUTH_FAILED", "SSH authentication failed: " + safeMessage(ex));
         } catch (IOException ex) {
-            if (mismatchedFingerprint.get() != null) {
-                throw hostKeyMismatchException(spec.expectedHostFingerprint(), mismatchedFingerprint.get());
-            }
             throw new SshOperationException("SSH_CONNECTION_FAILED", "SSH connection failed: " + safeMessage(ex));
+        }
+    }
+
+    private SshCommandResult executeCommand(SshConnectionSpec spec, String command, long timeoutMs, int outputCap)
+            throws IOException {
+        SshCommandSession commandSession = openCommandSession(spec);
+        try (commandSession; Session.Command cmd = commandSession.session.exec(command)) {
+            AtomicBoolean truncated = new AtomicBoolean(false);
+            AtomicInteger totalBytes = new AtomicInteger(0);
+
+            ByteArrayOutputStream stdoutBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
+
+            Thread stdoutThread = startBoundedDrain(cmd.getInputStream(), stdoutBuf, outputCap, totalBytes, truncated);
+            Thread stderrThread = startBoundedDrain(cmd.getErrorStream(), stderrBuf, outputCap, totalBytes, truncated);
+
+            boolean timedOut = false;
+            try {
+                cmd.join(timeoutMs, TimeUnit.MILLISECONDS);
+                if (cmd.isOpen()) {
+                    timedOut = true;
+                    closeQuietly(cmd);
+                }
+            } catch (ConnectionException ex) {
+                if (isTimeoutCause(ex)) {
+                    timedOut = true;
+                    closeQuietly(cmd);
+                } else {
+                    throw ex;
+                }
+            }
+
+            joinQuietly(stdoutThread, 2000L);
+            joinQuietly(stderrThread, 2000L);
+
+            Integer exitStatus = cmd.getExitStatus();
+            int exitCode = timedOut ? -1 : (exitStatus != null ? exitStatus : 0);
+
+            return new SshCommandResult(
+                    exitCode,
+                    stdoutBuf.toString(StandardCharsets.UTF_8),
+                    stderrBuf.toString(StandardCharsets.UTF_8),
+                    timedOut,
+                    truncated.get(),
+                    commandSession.lease.connection().targetHostFingerprint
+            );
+        } catch (IOException ex) {
+            invalidateConnection(spec, commandSession.lease.cachedConnection);
+            throw ex;
+        }
+    }
+
+    private SshCommandSession openCommandSession(SshConnectionSpec spec) throws IOException {
+        SshConnectionLease lease = acquireConnection(spec);
+        try {
+            return new SshCommandSession(lease, lease.connection().targetClient.startSession());
+        } catch (IOException firstFailure) {
+            invalidateConnection(spec, lease.cachedConnection);
+            lease.close();
+
+            SshConnectionLease retryLease = acquireConnection(spec);
+            try {
+                return new SshCommandSession(retryLease, retryLease.connection().targetClient.startSession());
+            } catch (IOException retryFailure) {
+                invalidateConnection(spec, retryLease.cachedConnection);
+                retryLease.close();
+                throw retryFailure;
+            }
+        }
+    }
+
+    @Scheduled(fixedDelay = 15_000L)
+    void evictIdleConnections() {
+        long idleBefore = System.nanoTime() - connectionIdleTimeoutNanos;
+        connectionCache.forEach((spec, connection) -> {
+            if (connection.evictIfIdle(idleBefore)) {
+                connectionCache.remove(spec, connection);
+            }
+        });
+        evictOverflowConnections();
+    }
+
+    @PreDestroy
+    void closeCachedConnections() {
+        connectionCache.forEach((spec, connection) -> {
+            if (connectionCache.remove(spec, connection)) {
+                connection.evict();
+            }
+        });
+    }
+
+    private SshConnectionLease acquireConnection(SshConnectionSpec spec) throws IOException {
+        while (true) {
+            CachedSshConnection cached;
+            try {
+                cached = connectionCache.computeIfAbsent(spec, key -> {
+                    AtomicReference<String> capturedFingerprint = new AtomicReference<>();
+                    AtomicReference<String> mismatchedFingerprint = new AtomicReference<>();
+                    try {
+                        ManagedSshConnection connection = openConnection(
+                                key,
+                                CACHED_CONNECTION_SOCKET_TIMEOUT_MILLIS,
+                                capturedFingerprint,
+                                mismatchedFingerprint);
+                        return new CachedSshConnection(connection);
+                    } catch (IOException ex) {
+                        throw new ConnectionCreationException(ex);
+                    }
+                });
+            } catch (ConnectionCreationException ex) {
+                throw ex.ioException;
+            }
+
+            SshConnectionLease lease = cached.acquire();
+            if (lease != null) {
+                evictOverflowConnections();
+                return lease;
+            }
+            connectionCache.remove(spec, cached);
+            cached.evict();
+        }
+    }
+
+    private void invalidateConnection(SshConnectionSpec spec, CachedSshConnection connection) {
+        connectionCache.remove(spec, connection);
+        connection.evict();
+    }
+
+    private void evictOverflowConnections() {
+        int excess = connectionCache.size() - maxCachedConnections;
+        if (excess <= 0) {
+            return;
+        }
+
+        List<Map.Entry<SshConnectionSpec, CachedSshConnection>> idleConnections = new ArrayList<>(connectionCache.entrySet());
+        idleConnections.sort(Comparator.comparingLong(entry -> entry.getValue().lastUsedNanos()));
+        for (Map.Entry<SshConnectionSpec, CachedSshConnection> entry : idleConnections) {
+            if (connectionCache.size() <= maxCachedConnections) {
+                return;
+            }
+            if (entry.getValue().evictIfIdle(Long.MAX_VALUE)
+                    && connectionCache.remove(entry.getKey(), entry.getValue())) {
+                log.debug("Closed least-recently-used SSH connection after cache limit was reached");
+            }
         }
     }
 
@@ -172,13 +299,14 @@ public class SshjClientService implements SshClientService {
         if (spec.jumpHost() == null) {
             SSHClient direct = createAndAuthenticateClient(
                     spec, spec.host(), spec.port(), socketTimeoutMillis, capturedFingerprint, mismatchedFingerprint);
-            return new ManagedSshConnection(direct, null, null);
+            return new ManagedSshConnection(direct, null, null, null, capturedFingerprint.get());
         }
 
         AtomicReference<String> jumpCaptured = new AtomicReference<>();
         AtomicReference<String> jumpMismatched = new AtomicReference<>();
         SSHClient jumpClient = null;
         ServerSocket tunnelSocket = null;
+        Thread forwarderThread = null;
         try {
             jumpClient = createAndAuthenticateClient(
                     spec.jumpHost(), spec.jumpHost().host(), spec.jumpHost().port(),
@@ -188,7 +316,7 @@ public class SshjClientService implements SshClientService {
             int localPort = tunnelSocket.getLocalPort();
             Parameters params = new Parameters("127.0.0.1", localPort, spec.host(), spec.port());
             LocalPortForwarder forwarder = jumpClient.newLocalPortForwarder(params, tunnelSocket);
-            Thread forwarderThread = new Thread(() -> {
+            forwarderThread = new Thread(() -> {
                 try {
                     forwarder.listen();
                 } catch (IOException ignored) {
@@ -200,14 +328,17 @@ public class SshjClientService implements SshClientService {
 
             SSHClient targetClient = createAndAuthenticateClient(
                     spec, "127.0.0.1", localPort, socketTimeoutMillis, capturedFingerprint, mismatchedFingerprint);
-            return new ManagedSshConnection(targetClient, tunnelSocket, jumpClient);
+            return new ManagedSshConnection(
+                    targetClient, tunnelSocket, jumpClient, forwarderThread, capturedFingerprint.get());
         } catch (ValidationException ex) {
             closeQuietly(tunnelSocket);
             closeQuietly(jumpClient);
+            joinQuietly(forwarderThread, 100L);
             throw ex;
         } catch (IOException | RuntimeException ex) {
             closeQuietly(tunnelSocket);
             closeQuietly(jumpClient);
+            joinQuietly(forwarderThread, 1000L);
             if (jumpMismatched.get() != null) {
                 throw hostKeyMismatchException(spec.jumpHost().expectedHostFingerprint(), jumpMismatched.get());
             }
@@ -223,7 +354,7 @@ public class SshjClientService implements SshClientService {
             AtomicReference<String> capturedFingerprint,
             AtomicReference<String> mismatchedFingerprint
     ) throws IOException {
-        SSHClient ssh = new SSHClient(new DefaultConfig());
+        SSHClient ssh = sshClientFactory.get();
         ssh.setConnectTimeout(connectTimeoutMillis);
         ssh.setTimeout(socketTimeoutMillis);
 
@@ -384,6 +515,9 @@ public class SshjClientService implements SshClientService {
     }
 
     private static void joinQuietly(Thread thread, long timeoutMs) {
+        if (thread == null || thread == Thread.currentThread()) {
+            return;
+        }
         try {
             thread.join(timeoutMs);
         } catch (InterruptedException ex) {
@@ -417,22 +551,145 @@ public class SshjClientService implements SshClientService {
         }
     }
 
-    private static final class ManagedSshConnection implements AutoCloseable {
-        final SSHClient targetClient;
-        final ServerSocket tunnelSocket;
-        final SSHClient jumpClient;
+    private final class CachedSshConnection {
+        private final ManagedSshConnection connection;
+        private int activeLeases;
+        private long lastUsedNanos = System.nanoTime();
+        private boolean evicted;
 
-        ManagedSshConnection(SSHClient targetClient, ServerSocket tunnelSocket, SSHClient jumpClient) {
-            this.targetClient = targetClient;
-            this.tunnelSocket = tunnelSocket;
-            this.jumpClient = jumpClient;
+        private CachedSshConnection(ManagedSshConnection connection) {
+            this.connection = connection;
+        }
+
+        private synchronized SshConnectionLease acquire() {
+            if (evicted || !connection.isConnected()) {
+                evicted = true;
+                closeIfIdle();
+                return null;
+            }
+            activeLeases++;
+            lastUsedNanos = System.nanoTime();
+            return new SshConnectionLease(this);
+        }
+
+        private synchronized void release() {
+            if (activeLeases > 0) {
+                activeLeases--;
+            }
+            lastUsedNanos = System.nanoTime();
+            closeIfIdle();
+        }
+
+        private synchronized boolean evictIfIdle(long idleBeforeNanos) {
+            if (evicted) {
+                return activeLeases == 0;
+            }
+            if (activeLeases != 0 || lastUsedNanos > idleBeforeNanos) {
+                return false;
+            }
+            evicted = true;
+            closeIfIdle();
+            return true;
+        }
+
+        private synchronized void evict() {
+            evicted = true;
+            closeIfIdle();
+        }
+
+        private synchronized long lastUsedNanos() {
+            return lastUsedNanos;
+        }
+
+        private void closeIfIdle() {
+            if (evicted && activeLeases == 0) {
+                connection.close();
+            }
+        }
+    }
+
+    private static final class SshConnectionLease implements AutoCloseable {
+        private final CachedSshConnection cachedConnection;
+        private final AtomicBoolean released = new AtomicBoolean(false);
+
+        private SshConnectionLease(CachedSshConnection cachedConnection) {
+            this.cachedConnection = cachedConnection;
+        }
+
+        private ManagedSshConnection connection() {
+            return cachedConnection.connection;
         }
 
         @Override
         public void close() {
+            if (released.compareAndSet(false, true)) {
+                cachedConnection.release();
+            }
+        }
+    }
+
+    private static final class SshCommandSession implements AutoCloseable {
+        private final SshConnectionLease lease;
+        private final Session session;
+
+        private SshCommandSession(SshConnectionLease lease, Session session) {
+            this.lease = lease;
+            this.session = session;
+        }
+
+        @Override
+        public void close() {
+            closeQuietly(session);
+            lease.close();
+        }
+    }
+
+    private static final class ConnectionCreationException extends RuntimeException {
+        private final IOException ioException;
+
+        private ConnectionCreationException(IOException ioException) {
+            super(ioException);
+            this.ioException = ioException;
+        }
+    }
+
+    private static final class ManagedSshConnection implements AutoCloseable {
+        final SSHClient targetClient;
+        final ServerSocket tunnelSocket;
+        final SSHClient jumpClient;
+        final Thread forwarderThread;
+        final String targetHostFingerprint;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        ManagedSshConnection(
+                SSHClient targetClient,
+                ServerSocket tunnelSocket,
+                SSHClient jumpClient,
+                Thread forwarderThread,
+                String targetHostFingerprint
+        ) {
+            this.targetClient = targetClient;
+            this.tunnelSocket = tunnelSocket;
+            this.jumpClient = jumpClient;
+            this.forwarderThread = forwarderThread;
+            this.targetHostFingerprint = targetHostFingerprint;
+        }
+
+        boolean isConnected() {
+            return !closed.get()
+                    && targetClient.isConnected()
+                    && (jumpClient == null || jumpClient.isConnected());
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
             closeQuietly(targetClient);
             closeQuietly(tunnelSocket);
             closeQuietly(jumpClient);
+            joinQuietly(forwarderThread, 100L);
         }
     }
 
