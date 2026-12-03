@@ -23,7 +23,7 @@ public class LocalSystemIntegrationProvider implements IntegrationProvider {
 
     @Override
     public String phase() {
-        return "Phase 1";
+        return "";
     }
 
     @Override
