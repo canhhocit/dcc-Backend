@@ -86,7 +86,8 @@ public class AuthFilter extends OncePerRequestFilter {
                 || "/api/v1/auth/register".equals(path)
                 || "/api/auth/login".equals(path)
                 || "/api/auth/register".equals(path)
-                || "/api/v1/portal-analytics/collect".equals(path);
+                || "/api/v1/portal-analytics/collect".equals(path)
+                || "/api/v1/system/portal-site".equals(path);
     }
 
     private static String extractToken(HttpServletRequest request) {
