@@ -62,6 +62,9 @@ public class SshjClientService implements SshClientService {
     private static final long DEFAULT_CONNECTION_IDLE_TIMEOUT_MILLIS = 60_000L;
     private static final int DEFAULT_MAX_CACHED_CONNECTIONS = 32;
     private static final int CACHED_CONNECTION_SOCKET_TIMEOUT_MILLIS = 125_000;
+    private static final long UNREACHABLE_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(8);
+
+    private record UnreachableEntry(long expiresAtNanos, String reason) {}
 
     static {
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
@@ -74,10 +77,11 @@ public class SshjClientService implements SshClientService {
     private final int maxCachedConnections;
     private final Supplier<SSHClient> sshClientFactory;
     private final ConcurrentHashMap<SshConnectionSpec, CachedSshConnection> connectionCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, UnreachableEntry> unreachableCache = new ConcurrentHashMap<>();
 
     @Autowired
     public SshjClientService(
-            @Value("${dcc.ssh.connect-timeout-seconds:10}") int connectTimeoutSeconds
+            @Value("${dcc.ssh.connect-timeout-seconds:4}") int connectTimeoutSeconds
     ) {
         this(connectTimeoutSeconds, () -> new SSHClient(new DefaultConfig()),
                 Duration.ofMillis(DEFAULT_CONNECTION_IDLE_TIMEOUT_MILLIS), DEFAULT_MAX_CACHED_CONNECTIONS);
@@ -200,6 +204,15 @@ public class SshjClientService implements SshClientService {
     }
 
     private SshConnectionLease acquireConnection(SshConnectionSpec spec) throws IOException {
+        String targetKey = spec.host() + ":" + spec.port();
+        UnreachableEntry blocked = unreachableCache.get(targetKey);
+        if (blocked != null) {
+            if (System.nanoTime() < blocked.expiresAtNanos()) {
+                throw new IOException("Máy chủ " + targetKey + " đang tắt hoặc không phản hồi SSH (" + blocked.reason() + ")");
+            }
+            unreachableCache.remove(targetKey, blocked);
+        }
+
         while (true) {
             CachedSshConnection cached;
             try {
@@ -212,8 +225,14 @@ public class SshjClientService implements SshClientService {
                                 CACHED_CONNECTION_SOCKET_TIMEOUT_MILLIS,
                                 capturedFingerprint,
                                 mismatchedFingerprint);
+                        unreachableCache.remove(targetKey);
                         return new CachedSshConnection(connection);
                     } catch (IOException ex) {
+                        if (!(ex instanceof UserAuthException)) {
+                            unreachableCache.put(targetKey, new UnreachableEntry(
+                                    System.nanoTime() + UNREACHABLE_COOLDOWN_NANOS,
+                                    safeMessage(ex)));
+                        }
                         throw new ConnectionCreationException(ex);
                     }
                 });
