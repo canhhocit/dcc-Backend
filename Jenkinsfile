@@ -54,10 +54,18 @@ pipeline {
                         SCP_OPTS="-i ${SSH_KEY} -P ${DEPLOY_PORT} -o StrictHostKeyChecking=accept-new"
 
                         scp ${SCP_OPTS} target/dcc-backend-0.1.0.jar ${SSH_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/dcc-backend.jar.new
-                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "mv ${REMOTE_DIR}/dcc-backend.jar.new ${REMOTE_DIR}/dcc-backend.jar && sudo systemctl restart ${SERVICE_NAME} && sleep 5"
-                        CODE=$(ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8085/api/v1/auth/me")
-                        echo "Backend health HTTP status: ${CODE}"
-                        [ "${CODE}" = "401" ] || [ "${CODE}" = "200" ]
+                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "mv ${REMOTE_DIR}/dcc-backend.jar.new ${REMOTE_DIR}/dcc-backend.jar && sudo systemctl restart ${SERVICE_NAME}"
+                        CODE=000
+                        for i in $(seq 1 15); do
+                            sleep 2
+                            CODE=$(ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8085/api/v1/auth/me || true")
+                            echo "Attempt ${i}: Backend health HTTP status: ${CODE}"
+                            if [ "${CODE}" = "401" ] || [ "${CODE}" = "200" ]; then
+                                exit 0
+                            fi
+                        done
+                        ssh ${SSH_OPTS} ${SSH_USER}@${DEPLOY_HOST} "sudo systemctl status ${SERVICE_NAME} --no-pager -l || true; sudo journalctl -u ${SERVICE_NAME} -n 30 --no-pager || true"
+                        exit 1
                     '''
                 }
             }
